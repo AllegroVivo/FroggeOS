@@ -3,7 +3,6 @@
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
-
 use crate::{BlockDevice, SECTOR_SIZE};
 
 pub const ENTRY_SIZE: usize = 64;
@@ -378,29 +377,192 @@ impl<D: BlockDevice> LilyPad<D> {
     }
 
     pub fn resolve(&mut self, path: &str) -> Result<(String, Entry), &'static str> {
-        let rest = path.strip_prefix('/').ok_or("a path must start with '/'")?;
-        let mut names = Vec::new();
-        for name in rest.split('/') {
-            match name {
-                "" | "." => {},
-                ".." => {
-                    names.pop();
-                },
-                _ => names.push(name),
-            }
-        }
-        let mut entry = self.superblock.root;
+        let chain = self.chain(&path_names(path)?)?;
         let mut spelled = String::new();
-        for name in names {
-            let children = self.list(&entry)?;
-            entry = children.into_iter().find(|child| child.is_named(name)).ok_or("no such file or directory")?;
+        for entry in &chain[1..] {
             spelled.push('/');
             spelled.push_str(entry.name());
         }
         if spelled.is_empty() {
             spelled.push('/');
         }
-        Ok((spelled, entry))
+        Ok((spelled, chain[chain.len() - 1]))
+    }
+
+    // Opens the file at `path` and reads contents into memory.
+    pub fn open(&mut self, path: &str, mode: Mode) -> Result<File, &'static str> {
+        let (_, name, entry) = self.locate(path)?;
+        let contents = match entry {
+            Some(entry) if entry.is_directory() => return Err("is a directory"),
+            Some(_) if mode == Mode::Write => Vec::new(),
+            Some(entry) => self.read(&entry)?,
+            None if mode == Mode::Read => return Err("no such file or directory"),
+            None if !valid_name(name) => return Err("invalid name entered"),
+            None => Vec::new(),
+        };
+        let position = if mode == Mode::Append { contents.len() } else { 0 };
+        Ok(File { path: String::from(path), mode, contents, position })
+    }
+
+    // Saves an open file unless it was opened for reading.
+    pub fn close(&mut self, file: File, time: Time) -> Result<(), &'static str> {
+        if file.mode == Mode::Read {
+            return Ok(());
+        }
+        let (chain, name, old) = self.locate(&file.path)?;
+        let mut entry = match old {
+            Some(old) if old.is_directory() => return Err("is a directory"),
+            Some(old) => old,
+            None => Entry::new(name, 0, 0, 0, time)?,
+        };
+        entry.first = self.allocate(blocks(file.contents.len() as u64))?;
+        self.write_at(entry.first, &file.contents)?;
+        entry.size = file.contents.len() as u64;
+        entry.time = time;
+        self.change(&chain, name, Some(entry), time)?;
+        if let Some(old) = old {
+            self.free(old.first, blocks(old.size))?;
+        }
+        self.disk.flush()
+    }
+
+    // Deletes the file at `path`.
+    pub fn delete(&mut self, path: &str, time: Time) -> Result<(), &'static str> {
+        let (chain, name, entry) = self.locate(path)?;
+        let entry = entry.ok_or("no such file or directory")?;
+        if entry.is_directory() {
+            return Err("is a directory");
+        }
+        self.change(&chain, name, None, time)?;
+        self.free(entry.first, blocks(entry.size))?;
+        self.disk.flush()
+    }
+
+    // Makes an empty directory at `path`.
+    pub fn mkdir(&mut self, path: &str, time: Time) -> Result<(), &'static str> {
+        let (chain, name, entry) = self.locate(path)?;
+        if entry.is_some() {
+            return Err("already exists");
+        }
+        let directory = Entry::new(name, DIRECTORY, 0, 0, time)?;
+        self.change(&chain, name, Some(directory), time)?;
+        self.disk.flush()
+    }
+
+    // Removes the empty directory at `path`.
+    pub fn rmdir(&mut self, path: &str, time: Time) -> Result<(), &'static str> {
+        let (chain, name, entry) = self.locate(path)?;
+        let entry = entry.ok_or("no such file or directory")?;
+        if !self.list(&entry)?.is_empty() {
+            return Err("the directory isn't empty");
+        }
+        self.change(&chain, name, None, time)?;
+        self.free(entry.first, blocks(entry.size))?;
+        self.disk.flush()
+    }
+
+    fn locate<'p>(&mut self, path: &'p str) -> Result<(Vec<Entry>, &'p str, Option<Entry>), &'static str> {
+        let mut names = path_names(path)?;
+        let name = names.pop().ok_or("that's the root directory")?;
+        let chain = self.chain(&names)?;
+        let entry = self.list(&chain[chain.len() - 1])?.into_iter().find(|entry| entry.is_named(name));
+        Ok((chain, name, entry))
+    }
+
+    fn chain(&mut self, names: &[&str]) -> Result<Vec<Entry>, &'static str> {
+        let mut chain = vec![self.superblock.root];
+        for name in names {
+            let children = self.list(&chain[chain.len() - 1])?;
+            chain.push(children.into_iter().find(|child| child.is_named(name)).ok_or("no such file or directory")?);
+        }
+        Ok(chain)
+    }
+
+    // Places `entry` or None into the last directory in `chain`,
+    // replacing the file named `name`.
+    fn change(&mut self, chain: &[Entry], name: &str, entry: Option<Entry>, time: Time) -> Result<(), &'static str> {
+        let old = chain[chain.len() - 1];
+        let mut contents = self.read(&old)?;
+        let bytes = entry.map_or([0; ENTRY_SIZE], |entry| entry.to_bytes());
+        match slot(&contents, name).or_else(||contents.chunks_exact(ENTRY_SIZE).position(|slot| slot[0] == 0)) {
+            Some(i) => contents[i * ENTRY_SIZE..(i + 1) * ENTRY_SIZE].copy_from_slice(&bytes),
+            None => contents.extend_from_slice(&bytes),
+        }
+        let mut directory = old;
+        directory.first = self.allocate(blocks(contents.len() as u64))?;
+        self.write_at(directory.first, &contents)?;
+        directory.size = contents.len() as u64;
+        directory.time = time;
+        if chain.len() == 1 {
+            self.superblock.root = directory;
+            self.disk.write(0, &self.superblock.to_bytes())?;
+        } else {
+            let parent = chain[chain.len() - 2];
+            let mut siblings = self.read(&parent)?;
+            let i = slot(&siblings, directory.name()).ok_or("a directory is missing from its parent")?;
+            siblings[i * ENTRY_SIZE..(i + 1) * ENTRY_SIZE].copy_from_slice(&directory.to_bytes());
+            self.write_at(parent.first, &siblings)?;
+        }
+        self.free(old.first, blocks(old.size))
+    }
+
+    // Writes `contents` into blocks from `first` on.
+    fn write_at(&mut self, first: u32, contents: &[u8]) -> Result<(), &'static str> {
+        for (i, chunk) in contents.chunks(BLOCK_SIZE).enumerate() {
+            let mut block = [0; BLOCK_SIZE];
+            block[..chunk.len()].copy_from_slice(chunk);
+            self.disk.write(first as u64 + i as u64, &block)?;
+        }
+        Ok(())
+    }
+}
+
+// What a file is opened for.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub enum Mode {
+    Read,       // reads the contents without changing them
+    Write,      // overwrites and replaces any contents of the file
+    Append,     // starts writing at the end of the existing contents
+}
+
+// An open file and it's contents.
+pub struct File {
+    path: String,
+    mode: Mode,
+    contents: Vec<u8>,
+    position: usize,
+}
+
+impl File {
+    // Reads from the position on into `buffer`, and returns how many bytes it read
+    pub fn read(&mut self, buffer: &mut [u8]) -> usize {
+        let count = buffer.len().min(self.contents.len() - self.position);
+        buffer[..count].copy_from_slice(&self.contents[self.position..self.position + count]);
+        self.position += count;
+        count
+    }
+
+    // Writes `bytes` at the position, overwriting existing contents.
+    pub fn write(&mut self, bytes: &[u8]) -> Result<(), &'static str> {
+        if self.mode == Mode::Read {
+            return Err("the file is open for reading only");
+        }
+        let end = self.position + bytes.len();
+        if end > self.contents.len() {
+            self.contents.resize(end, 0);
+        }
+        self.contents[self.position..end].copy_from_slice(bytes);
+        self.position = end;
+        Ok(())
+    }
+
+    // Moves the position to `position` bytes from the start.
+    pub fn seek(&mut self, position: usize) -> Result<(), &'static str> {
+        if position > self.contents.len() {
+            return Err("position is past the end of the file");
+        }
+        self.position = position;
+        Ok(())
     }
 }
 
@@ -415,6 +577,30 @@ pub fn join(directory: &str, path: &str) -> String {
     }
     joined.push_str(path);
     joined
+}
+
+fn path_names(path: &str) -> Result<Vec<&str>, &'static str> {
+    let rest = path.strip_prefix('/').ok_or("a path must start with '/'")?;
+    let mut names = Vec::new();
+    for name in rest.split('/') {
+        match name {
+            "" | "." => {},
+            ".." => {
+                names.pop();
+            }
+            _ => names.push(name),
+        }
+    }
+    Ok(names)
+}
+
+fn slot(contents: &[u8], name: &str) -> Option<usize> {
+    contents.chunks_exact(ENTRY_SIZE).position(|bytes| Entry::from_bytes(bytes.try_into().unwrap()).is_some_and(|entry| entry.is_named(name)))
+}
+
+// How many blocks `size` bytes will take.
+fn blocks(size: u64) -> u32 {
+    size.div_ceil(BLOCK_SIZE as u64) as u32
 }
 
 fn u32_at(bytes: &[u8], at: usize) -> u32 {

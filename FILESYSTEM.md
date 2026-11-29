@@ -69,9 +69,11 @@ Names:
 - **A file is one unbroken run of blocks,** from its first block to first + ⌈size / 512⌉ − 1. The rest of its last block is zeros, and an empty file has no blocks.
 - **A directory is a file of entries,** so its size is a multiple of 64. The root's entry lives in the superblock, and every other directory's lives in its parent.
 - **A path** is names joined by `/`, starting from the root: `/docs/hello.txt`. In the shell, a path without the leading `/` starts from the current directory: in `/docs`, `hello.txt` is `/docs/hello.txt`.
-- **A file that changes length** is written to a new run, and its old run is freed. So reading and writing whole files at a time (⚑ 5.6) suits LilyPad best.
+- **An open file** is held in memory from `open` to `close`, and the disk doesn't change until it's closed. Closing it writes it to a new run and points its entry there, and only then frees the old run, so the old contents stay whole until the new ones are in place.
+- **A directory that changes** moves to a new run the same way. Its entry is then rewritten where it is in its parent, which keeps its size, or in the superblock for the root.
+- **A deleted file or removed directory** leaves its slot free, and the next entry made in that directory takes it. So a directory never shrinks.
 - **A new run** is the first free run that's long enough (first fit), looking only from the block after the bitmap to LilyPad's end.
-- **Times** are local time from the CMOS clock, as `date` shows them. `mkimage` takes them from the Windows files it packs.
+- **Times** are local time from the CMOS clock, as `date` shows them. `mkimage` takes them from the Windows files it packs. A file's time is when it was last saved. A directory's is when it was made, or later when a file in it was saved or deleted, or a directory in it made or removed. The directories above it keep their own times.
 
 ## 7. Limits
 

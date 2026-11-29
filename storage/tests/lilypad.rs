@@ -1,6 +1,8 @@
+use std::cell::RefCell;
+use std::rc::Rc;
 use storage::lilypad::{
-    BITS_PER_BLOCK, BLOCK_SIZE, Bitmap, DIRECTORY, ENTRY_SIZE, Entry, LilyPad, MAGIC, Packer, Superblock, Time,
-    VERSION, format, join, valid_name,
+    BITS_PER_BLOCK, BLOCK_SIZE, Bitmap, DIRECTORY, ENTRY_SIZE, Entry, LilyPad, MAGIC, Mode, Packer, Superblock,
+    Time, VERSION, format, join, valid_name,
 };
 use storage::{BlockDevice, Partition, RamDisk, SECTOR_SIZE};
 
@@ -431,13 +433,13 @@ fn only_a_superblock_that_fits_its_disk_mounts() {
     assert_eq!(mount(Superblock { root: file, ..fits }, 100), Some("the root isn't a directory"));
 }
 
-// A LilyPad holding:
+// A disk whose LilyPad holds:
 //   /README.TXT       "Welcome!"
 //   /big.bin          1,500 bytes, over 3 blocks
 //   /docs/            two files, with a free entry between them
 //   /docs/hello.txt   "Hello from LilyPad!"
 //   /docs/empty.txt   nothing
-fn sample_lilypad() -> LilyPad<RamDisk> {
+fn sample_disk() -> RamDisk {
     let mut disk = RamDisk::new(64);
     let mut packer = Packer::new(&mut disk).unwrap();
     let file = |name: &str, first: u32, size: usize| Entry::new(name, 0, first, size as u64, TIME).unwrap();
@@ -457,7 +459,11 @@ fn sample_lilypad() -> LilyPad<RamDisk> {
     root.first = packer.add(&top).unwrap();
     root.size = top.len() as u64;
     packer.finish(root).unwrap();
-    LilyPad::mount(disk).unwrap()
+    disk
+}
+
+fn sample_lilypad() -> LilyPad<RamDisk> {
+    LilyPad::mount(sample_disk()).unwrap()
 }
 
 fn big_contents() -> Vec<u8> {
@@ -658,4 +664,355 @@ fn runs_can_cross_from_one_bitmap_block_to_the_next() {
     assert_eq!(lilypad.free(4094, 3), Ok(()));
     assert_eq!(lilypad.used(), Ok(5 + 4089 + 1));
     assert_eq!(lilypad.allocate(3), Ok(4094));
+}
+
+// Later than TIME, for the files and directories that change.
+const LATER: Time = Time { year: 2026, month: 11, day: 28, hour: 9, minute: 30, second: 0 };
+
+// A disk with two owners, so a test can mount it again after a LilyPad has
+// changed it, as after a reboot, and see the writes and flushes it got.
+#[derive(Clone)]
+struct Shared(Rc<RefCell<Logged>>);
+
+impl Shared {
+    // The writes and flushes since the last call, as Logged records them.
+    fn take_log(&self) -> Vec<Option<u64>> {
+        std::mem::take(&mut self.0.borrow_mut().log)
+    }
+}
+
+impl BlockDevice for Shared {
+    fn sectors(&self) -> u64 {
+        self.0.borrow().sectors()
+    }
+
+    fn read(&mut self, sector: u64, buffer: &mut [u8; SECTOR_SIZE]) -> Result<(), &'static str> {
+        self.0.borrow_mut().read(sector, buffer)
+    }
+
+    fn write(&mut self, sector: u64, buffer: &[u8; SECTOR_SIZE]) -> Result<(), &'static str> {
+        self.0.borrow_mut().write(sector, buffer)
+    }
+
+    fn flush(&mut self) -> Result<(), &'static str> {
+        self.0.borrow_mut().flush()
+    }
+}
+
+// The sample LilyPad, mounted from a Shared disk, and that disk.
+fn shared_sample() -> (Shared, LilyPad<Shared>) {
+    let disk = Shared(Rc::new(RefCell::new(Logged { disk: sample_disk(), log: Vec::new() })));
+    (disk.clone(), LilyPad::mount(disk).unwrap())
+}
+
+// The whole of the file at `path`.
+fn contents<D: BlockDevice>(lilypad: &mut LilyPad<D>, path: &str) -> Vec<u8> {
+    let entry = lilypad.find(path).unwrap();
+    lilypad.read(&entry).unwrap()
+}
+
+// How many flushes `log` has, and whether it ends with one.
+fn flushes(log: &[Option<u64>]) -> (usize, bool) {
+    (log.iter().filter(|write| write.is_none()).count(), log.last() == Some(&None))
+}
+
+#[test]
+fn a_file_open_for_reading_reads_back_in_pieces() {
+    let (disk, mut lilypad) = shared_sample();
+    let mut file = lilypad.open("/docs/hello.txt", Mode::Read).unwrap();
+    let mut buffer = [0; 8];
+    assert_eq!((file.read(&mut buffer), &buffer), (8, b"Hello fr"));
+    assert_eq!((file.read(&mut buffer), &buffer), (8, b"om LilyP"));
+    // Near the end it reads fewer bytes, and at the end none.
+    assert_eq!((file.read(&mut buffer), &buffer[..3]), (3, &b"ad!"[..]));
+    assert_eq!(file.read(&mut buffer), 0);
+    // seek() goes anywhere up to the end, but not past it.
+    assert_eq!(file.seek(6), Ok(()));
+    assert_eq!((file.read(&mut buffer), &buffer), (8, b"from Lil"));
+    assert_eq!(file.seek(20), Err("position is past the end of the file"));
+    assert_eq!(file.seek(19), Ok(()));
+    assert_eq!(file.read(&mut buffer), 0);
+    // It can't be written, and closing it writes nothing.
+    assert_eq!(file.write(b"!"), Err("the file is open for reading only"));
+    assert_eq!(lilypad.close(file, LATER), Ok(()));
+    assert!(disk.take_log().is_empty());
+}
+
+#[test]
+fn only_files_open() {
+    let mut lilypad = sample_lilypad();
+    assert_eq!(lilypad.open("/nothing.txt", Mode::Read).err(), Some("no such file or directory"));
+    assert_eq!(lilypad.open("/DOCS", Mode::Read).err(), Some("is a directory"));
+    assert_eq!(lilypad.open("/docs", Mode::Write).err(), Some("is a directory"));
+    assert_eq!(lilypad.open("/", Mode::Append).err(), Some("that's the root directory"));
+    assert_eq!(lilypad.open("/docs/..", Mode::Write).err(), Some("that's the root directory"));
+    assert_eq!(lilypad.open("docs/hello.txt", Mode::Read).err(), Some("a path must start with '/'"));
+    // A new file needs a directory to go in, and a name LilyPad allows.
+    assert_eq!(lilypad.open("/nowhere/new.txt", Mode::Write).err(), Some("no such file or directory"));
+    assert_eq!(lilypad.open("/README.TXT/new.txt", Mode::Append).err(), Some("not a directory"));
+    let bad_name = Some("invalid name entered");
+    assert_eq!(lilypad.open("/a b.txt", Mode::Write).err(), bad_name);
+    assert_eq!(lilypad.open(&format!("/{}", "x".repeat(33)), Mode::Append).err(), bad_name);
+}
+
+#[test]
+fn a_new_file_reaches_the_disk_when_it_is_closed() {
+    let (disk, mut lilypad) = shared_sample();
+    let mut file = lilypad.open("/notes.txt", Mode::Write).unwrap();
+    file.write(b"first line\n").unwrap();
+    file.write(b"second line\n").unwrap();
+    // Until it's closed, nothing is written, and the file isn't there.
+    assert!(disk.take_log().is_empty());
+    assert_eq!(lilypad.find("/notes.txt").err(), Some("no such file or directory"));
+    assert_eq!(lilypad.close(file, LATER), Ok(()));
+    let notes = lilypad.find("/notes.txt").unwrap();
+    assert_eq!((notes.size, notes.time), (23, LATER));
+    assert_eq!(lilypad.read(&notes), Ok(b"first line\nsecond line\n".to_vec()));
+    // Its directory, the root, gets the time too.
+    assert_eq!(lilypad.superblock().root.time, LATER);
+    // One flush, at the very end.
+    assert_eq!(flushes(&disk.take_log()), (1, true));
+    // It's still there when the disk is mounted again, as after a reboot.
+    let mut again = LilyPad::mount(disk).unwrap();
+    assert_eq!(contents(&mut again, "/notes.txt"), b"first line\nsecond line\n");
+    assert_eq!(again.superblock().root.time, LATER);
+}
+
+#[test]
+fn writing_replaces_a_file_but_keeps_its_name() {
+    // The sample uses blocks 0 to 8, and big.bin's 1,500 bytes take 3 of them.
+    let mut lilypad = sample_lilypad();
+    let mut file = lilypad.open("/BIG.BIN", Mode::Write).unwrap();
+    file.write(b"0123456789").unwrap();
+    lilypad.close(file, LATER).unwrap();
+    // Write starts empty, so the 10 bytes are all that's left. The name keeps
+    // its case.
+    let big = lilypad.find("/big.bin").unwrap();
+    assert_eq!((big.name(), big.size, big.time), ("big.bin", 10, LATER));
+    assert_eq!(lilypad.read(&big), Ok(b"0123456789".to_vec()));
+    // The 3 old blocks are free again, and the file takes 1 new one.
+    assert_eq!(lilypad.used(), Ok(9 - 3 + 1));
+    // The root still has its 3 entries, in the same order.
+    let root = lilypad.superblock().root;
+    assert_eq!(names(&lilypad.list(&root).unwrap()), ["README.TXT", "big.bin", "docs"]);
+    // Closing a file open for writing straight away empties it.
+    let file = lilypad.open("/README.TXT", Mode::Write).unwrap();
+    lilypad.close(file, LATER).unwrap();
+    let readme = lilypad.find("/README.TXT").unwrap();
+    assert_eq!((readme.first, readme.size), (0, 0));
+    assert_eq!(lilypad.used(), Ok(9 - 3 + 1 - 1));
+}
+
+#[test]
+fn appending_starts_at_the_end_of_whats_there() {
+    let mut lilypad = sample_lilypad();
+    let mut file = lilypad.open("/docs/hello.txt", Mode::Append).unwrap();
+    file.write(b" Bye!").unwrap();
+    // A file open for appending can be read as well.
+    file.seek(0).unwrap();
+    let mut buffer = [0; 5];
+    assert_eq!((file.read(&mut buffer), &buffer), (5, b"Hello"));
+    lilypad.close(file, LATER).unwrap();
+    assert_eq!(contents(&mut lilypad, "/docs/hello.txt"), b"Hello from LilyPad! Bye!");
+    // Appending to a file that isn't there makes it.
+    for line in [&b"one\n"[..], b"two\n"] {
+        let mut file = lilypad.open("/docs/log.txt", Mode::Append).unwrap();
+        file.write(line).unwrap();
+        lilypad.close(file, LATER).unwrap();
+    }
+    assert_eq!(contents(&mut lilypad, "/docs/log.txt"), b"one\ntwo\n");
+}
+
+#[test]
+fn writes_go_over_whats_there_and_on_past_the_end() {
+    let mut lilypad = sample_lilypad();
+    let mut file = lilypad.open("/new.bin", Mode::Write).unwrap();
+    file.write(b"abcdef").unwrap();
+    file.seek(2).unwrap();
+    file.write(b"XYZWV").unwrap();
+    // A file open for writing can be read back before it's closed.
+    file.seek(0).unwrap();
+    let mut buffer = [0; 10];
+    assert_eq!((file.read(&mut buffer), &buffer[..7]), (7, &b"abXYZWV"[..]));
+    lilypad.close(file, LATER).unwrap();
+    assert_eq!(contents(&mut lilypad, "/new.bin"), b"abXYZWV");
+}
+
+#[test]
+fn only_the_directory_that_changes_gets_the_new_time() {
+    let mut lilypad = sample_lilypad();
+    let file = lilypad.open("/docs/new.txt", Mode::Write).unwrap();
+    lilypad.close(file, LATER).unwrap();
+    // docs/ changed, so its entry in the root has the new time. The root's
+    // own entry, in the superblock, keeps its time, and so does every file
+    // that didn't change.
+    assert_eq!(lilypad.find("/docs").unwrap().time, LATER);
+    assert_eq!(lilypad.superblock().root.time, TIME);
+    assert_eq!(lilypad.find("/docs/hello.txt").unwrap().time, TIME);
+    assert_eq!(lilypad.find("/README.TXT").unwrap().time, TIME);
+}
+
+#[test]
+fn a_full_directory_grows_into_a_new_run() {
+    let (disk, mut lilypad) = shared_sample();
+    // docs/ has 3 slots, one of them free. The first new file takes the free
+    // slot, and the others go on the end, until 8 slots fill its block.
+    let paths: Vec<String> = (1..=7).map(|i| format!("/docs/{}.txt", i)).collect();
+    for path in &paths[..6] {
+        let mut file = lilypad.open(path, Mode::Write).unwrap();
+        file.write(path.as_bytes()).unwrap();
+        lilypad.close(file, LATER).unwrap();
+    }
+    assert_eq!(lilypad.find("/docs").unwrap().size, 512);
+    // A ninth entry needs a second block.
+    let mut file = lilypad.open(&paths[6], Mode::Write).unwrap();
+    file.write(paths[6].as_bytes()).unwrap();
+    lilypad.close(file, LATER).unwrap();
+    let docs = lilypad.find("/docs").unwrap();
+    assert_eq!(docs.size, 9 * 64);
+    let listed = ["hello.txt", "1.txt", "empty.txt", "2.txt", "3.txt", "4.txt", "5.txt", "6.txt", "7.txt"];
+    assert_eq!(names(&lilypad.list(&docs).unwrap()), listed);
+    // Everything reads back after mounting the disk again.
+    let mut again = LilyPad::mount(disk).unwrap();
+    for path in &paths {
+        assert_eq!(contents(&mut again, path), path.as_bytes());
+    }
+    assert_eq!(contents(&mut again, "/docs/hello.txt"), b"Hello from LilyPad!");
+}
+
+#[test]
+fn deleting_a_file_frees_its_blocks_and_its_slot() {
+    let mut lilypad = sample_lilypad();
+    assert_eq!(lilypad.delete("/BIG.bin", LATER), Ok(()));
+    assert_eq!(lilypad.find("/big.bin").err(), Some("no such file or directory"));
+    assert_eq!(lilypad.used(), Ok(9 - 3));
+    // Its slot is left free, so the root keeps its size, and the next new
+    // file goes there.
+    let root = lilypad.superblock().root;
+    assert_eq!((root.size, root.time), (3 * 64, LATER));
+    let file = lilypad.open("/new.txt", Mode::Write).unwrap();
+    lilypad.close(file, LATER).unwrap();
+    let root = lilypad.superblock().root;
+    assert_eq!(root.size, 3 * 64);
+    assert_eq!(names(&lilypad.list(&root).unwrap()), ["README.TXT", "new.txt", "docs"]);
+    // An empty file has no blocks to free.
+    assert_eq!(lilypad.delete("/docs/empty.txt", LATER), Ok(()));
+    assert_eq!(lilypad.used(), Ok(9 - 3));
+    // Only files are deleted.
+    assert_eq!(lilypad.delete("/big.bin", LATER), Err("no such file or directory"));
+    assert_eq!(lilypad.delete("/docs", LATER), Err("is a directory"));
+    assert_eq!(lilypad.delete("/", LATER), Err("that's the root directory"));
+}
+
+#[test]
+fn mkdir_makes_an_empty_directory() {
+    let mut lilypad = sample_lilypad();
+    assert_eq!(lilypad.mkdir("/games", LATER), Ok(()));
+    let games = lilypad.find("/games").unwrap();
+    assert!(games.is_directory());
+    // An empty directory has no blocks, like an empty file.
+    assert_eq!((games.first, games.size, games.time), (0, 0, LATER));
+    assert_eq!(lilypad.list(&games), Ok(Vec::new()));
+    // The root changed, so it gets the time too.
+    assert_eq!(lilypad.superblock().root.time, LATER);
+    // Directories and files can go in it.
+    assert_eq!(lilypad.mkdir("/games/frog", LATER), Ok(()));
+    let mut file = lilypad.open("/games/frog/hop.rbt", Mode::Write).unwrap();
+    file.write(b"Hop();").unwrap();
+    lilypad.close(file, LATER).unwrap();
+    assert_eq!(contents(&mut lilypad, "/Games/Frog/HOP.rbt"), b"Hop();");
+    // A name is only used once in a directory, whatever its case.
+    assert_eq!(lilypad.mkdir("/GAMES", LATER), Err("already exists"));
+    assert_eq!(lilypad.mkdir("/readme.txt", LATER), Err("already exists"));
+    assert_eq!(lilypad.mkdir("/nowhere/x", LATER), Err("no such file or directory"));
+    assert_eq!(lilypad.mkdir("/", LATER), Err("that's the root directory"));
+    assert_eq!(lilypad.mkdir("/a b", LATER), Err("a name is 1 to 32 printable ASCII characters, without spaces or '/'"));
+}
+
+#[test]
+fn only_empty_directories_are_removed() {
+    let mut lilypad = sample_lilypad();
+    lilypad.mkdir("/games", LATER).unwrap();
+    lilypad.mkdir("/games/frog", LATER).unwrap();
+    let file = lilypad.open("/games/frog/hop.rbt", Mode::Write).unwrap();
+    lilypad.close(file, LATER).unwrap();
+    assert_eq!(lilypad.rmdir("/games/frog", LATER), Err("the directory isn't empty"));
+    assert_eq!(lilypad.rmdir("/README.TXT", LATER), Err("not a directory"));
+    assert_eq!(lilypad.rmdir("/nothing", LATER), Err("no such file or directory"));
+    assert_eq!(lilypad.rmdir("/", LATER), Err("that's the root directory"));
+    // With its file deleted, frog/ is empty, but it still has a block,
+    // holding a free slot. Removing it frees that block, and then games/ is
+    // empty too.
+    lilypad.delete("/games/frog/hop.rbt", LATER).unwrap();
+    let used = lilypad.used().unwrap();
+    assert_eq!(lilypad.rmdir("/games/frog", LATER), Ok(()));
+    assert_eq!(lilypad.used(), Ok(used - 1));
+    assert_eq!(lilypad.rmdir("/GAMES", LATER), Ok(()));
+    assert_eq!(lilypad.used(), Ok(used - 2));
+    assert_eq!(lilypad.find("/games").err(), Some("no such file or directory"));
+}
+
+#[test]
+fn a_file_is_saved_to_a_new_run_before_its_old_one_is_freed() {
+    let (disk, mut lilypad) = shared_sample();
+    // README.TXT is in block 2.
+    let mut file = lilypad.open("/README.TXT", Mode::Write).unwrap();
+    file.write(&[7; 600]).unwrap();
+    lilypad.close(file, LATER).unwrap();
+    let readme = lilypad.find("/README.TXT").unwrap();
+    assert_ne!(readme.first, 2);
+    // The old block still holds the old contents: it was freed, not written
+    // over. Being free, it's the next one handed out.
+    assert_eq!(read_block(&mut disk.clone(), 2)[..8], *b"Welcome!");
+    assert_eq!(lilypad.allocate(1), Ok(2));
+    // The rest of the new run's last block is zeros.
+    let last = read_block(&mut disk.clone(), readme.first as u64 + 1);
+    assert_eq!((&last[..88], &last[88..]), (&[7; 88][..], &[0; 424][..]));
+}
+
+#[test]
+fn every_change_ends_with_one_flush() {
+    let (disk, mut lilypad) = shared_sample();
+    lilypad.mkdir("/games", LATER).unwrap();
+    assert_eq!(flushes(&disk.take_log()), (1, true));
+    let file = lilypad.open("/games/a.txt", Mode::Write).unwrap();
+    assert!(disk.take_log().is_empty());
+    lilypad.close(file, LATER).unwrap();
+    assert_eq!(flushes(&disk.take_log()), (1, true));
+    lilypad.delete("/games/a.txt", LATER).unwrap();
+    assert_eq!(flushes(&disk.take_log()), (1, true));
+    lilypad.rmdir("/games", LATER).unwrap();
+    assert_eq!(flushes(&disk.take_log()), (1, true));
+}
+
+#[test]
+fn the_file_closed_last_wins() {
+    let mut lilypad = sample_lilypad();
+    // Two files open on the same path each have their own contents.
+    let mut first = lilypad.open("/README.TXT", Mode::Write).unwrap();
+    let mut second = lilypad.open("/readme.txt", Mode::Append).unwrap();
+    first.write(b"first").unwrap();
+    second.write(b" and second").unwrap();
+    lilypad.close(first, LATER).unwrap();
+    assert_eq!(contents(&mut lilypad, "/README.TXT"), b"first");
+    lilypad.close(second, LATER).unwrap();
+    assert_eq!(contents(&mut lilypad, "/README.TXT"), b"Welcome! and second");
+    // Neither left blocks behind.
+    assert_eq!(lilypad.used(), Ok(9));
+}
+
+#[test]
+fn closing_fails_if_the_files_place_has_gone() {
+    let mut lilypad = sample_lilypad();
+    lilypad.mkdir("/games", LATER).unwrap();
+    // Its directory was removed while it was open.
+    let file = lilypad.open("/games/a.txt", Mode::Write).unwrap();
+    lilypad.rmdir("/games", LATER).unwrap();
+    assert_eq!(lilypad.close(file, LATER), Err("no such file or directory"));
+    // A directory took its name while it was open.
+    let file = lilypad.open("/thing", Mode::Write).unwrap();
+    lilypad.mkdir("/thing", LATER).unwrap();
+    assert_eq!(lilypad.close(file, LATER), Err("is a directory"));
+    // Neither left blocks behind: the root, and thing/ with no blocks.
+    assert_eq!(lilypad.used(), Ok(9));
 }
