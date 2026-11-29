@@ -1,6 +1,6 @@
 # LilyPad: the FroggeOS filesystem
 
-**Status (2026-11-28):** designed (roadmap ⚑ 5.1 and 5.2.1). `storage` and `mkimage` write it, the kernel mounts it at boot, and the shell's `ls`, `cat`, `cd` and `pwd` read it. ROADMAP.md tracks what's built.
+**Status (2026-11-29):** designed (roadmap ⚑ 5.1, 5.2.1 and 5.6). `storage` and `mkimage` write it, the kernel mounts it at boot, and the shell's `ls`, `cat`, `cd` and `pwd` read it. ROADMAP.md tracks what's built.
 
 **In one line:** a disk in fixed areas, and LilyPad, a small filesystem of our own in the spirit of TempleOS's RedSea: 512-byte blocks, a bitmap of free blocks, directories of 64-byte entries, and every file in one unbroken run of blocks.
 
@@ -18,6 +18,8 @@
 | 2048–16383 | 7 MB | LilyPad |
 
 Stage 2 never reads LilyPad, and LilyPad doesn't record where the kernel is. Sector 2047, the last one in the kernel's area, is for tests: the selftest may write it, as long as it puts back what was there.
+
+**A build keeps LilyPad.** `build.ps1` rewrites sectors 0–2047 (boot, stage 2 and the kernel) on every build and leaves LilyPad alone, so files saved inside FroggeOS survive the next build. It packs `files/` into a fresh LilyPad only when `disk.img` doesn't exist yet, or when it's run with `-Fresh`.
 
 ## 2. Blocks
 
@@ -68,20 +70,35 @@ Names:
 
 - **A file is one unbroken run of blocks,** from its first block to first + ⌈size / 512⌉ − 1. The rest of its last block is zeros, and an empty file has no blocks.
 - **A directory is a file of entries,** so its size is a multiple of 64. The root's entry lives in the superblock, and every other directory's lives in its parent.
-- **A path** is names joined by `/`, starting from the root: `/docs/hello.txt`. In the shell, a path without the leading `/` starts from the current directory: in `/docs`, `hello.txt` is `/docs/hello.txt`.
+- **A path** is names joined by `/`, starting from the root: `/docs/hello.txt`. In the shell and in Ribbit, a path without the leading `/` starts from the current directory: in `/docs`, `hello.txt` is `/docs/hello.txt`.
 - **An open file** is held in memory from `open` to `close`, and the disk doesn't change until it's closed. Closing it writes it to a new run and points its entry there, and only then frees the old run, so the old contents stay whole until the new ones are in place.
+  - From 5.5.5, a file that still fits stays in its run, and any blocks it no longer needs are freed. A file that grows first takes the free blocks right after its run, and moves to a new run only when those are in use. A crash during an in-place save can leave the file part old and part new; 5.5.4 (☆) is the fix.
 - **A directory that changes** moves to a new run the same way. Its entry is then rewritten where it is in its parent, which keeps its size, or in the superblock for the root.
 - **A deleted file or removed directory** leaves its slot free, and the next entry made in that directory takes it. So a directory never shrinks.
 - **A new run** is the first free run that's long enough (first fit), looking only from the block after the bitmap to LilyPad's end.
 - **Times** are local time from the CMOS clock, as `date` shows them. `mkimage` takes them from the Windows files it packs. A file's time is when it was last saved. A directory's is when it was made, or later when a file in it was saved or deleted, or a directory in it made or removed. The directories above it keep their own times.
 
-## 7. Limits
+## 7. Open files (⚑ 5.6)
+
+- **A file is opened, and gives a handle.** A handle has a position: reading and writing start there and move it on, and a seek sets it. A file is opened for reading, for writing (which starts it empty) or for appending (which starts at its end). The whole-file `read_file` and `write_file` are built on handles.
+- **A handle holds the file's contents in memory.** Every file fits in RAM, since LilyPad holds 7 MB, and a writer's changes reach the disk only when it closes. Closing writes the contents to the file's run (§6), gives its entry the new size and time, and flushes the disk once.
+- **Many readers or one writer.** A file may be open for reading any number of times, or for writing once, but not both. Opening it the other way fails with "the file is in use", so a writer can grow or move the file without surprising a reader. `storage`'s handles don't check this yet, so when a file is open twice, the one closed last wins; the kernel will check it once Ribbit can open files (6.6.2).
+- **In Ribbit, a handle closes itself** when the last reference to it goes away, the way Rust drops a value at the end of its scope. Nothing has to remember to close it, and closing it earlier is allowed. Either way, it ends in `storage`'s `close()`.
+
+## 8. Text files
+
+- **Lines end with LF** (`\n`) alone, as on Unix. Ribbit's tokenizer and `cat` skip a stray CR, so a file with Windows line endings still works.
+- **Text is ASCII for now.** Ribbit won't read bytes above 0x7F into a String until strings can hold all of code page 437 (LANGUAGE.md §4), the character set the screen shows. After that, text is CP437.
+- **mkimage converts text files** (`.txt` and `.rbt`) as it packs them. It removes the CRs, and once text is CP437, it also converts UTF-8 to CP437 and refuses any character CP437 doesn't have. Every other file is copied byte for byte.
+
+## 9. Limits
 
 - 32-bit block numbers reach 2 TB.
 - A file needs a free run as long as itself. Free space can end up in runs too short for a big file even when there's enough room in total.
 
-## 8. What uses it
+## 10. What uses it
 
 - The `storage` crate: the format in Rust, with `cargo test` tests on Windows (5.2.2).
 - `mkimage` (5.3): a Windows program that packs a folder into `disk.img`'s LilyPad, using the `storage` crate.
 - The kernel: reading (5.4), then writing (5.5).
+- The shell: `ls`, `cat`, `cd` and `pwd` (5.4.4), then `cp`, `mv`, `rm` (with `-r` for a directory and everything in it), `mkdir` and `rmdir` (5.5.3).
