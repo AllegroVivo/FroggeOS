@@ -1,6 +1,6 @@
 # LilyPad: the FroggeOS filesystem
 
-**Status (2026-11-29):** designed (roadmap ⚑ 5.1, 5.2.1 and 5.6). `storage` and `mkimage` write it, the kernel mounts it at boot, and the shell's `ls`, `cat`, `cd` and `pwd` read it. ROADMAP.md tracks what's built.
+**Status (2026-11-29):** designed (roadmap ⚑ 5.1, 5.2.1 and 5.6). `storage` and `mkimage` write it, the kernel mounts it at boot, the shell's `ls`, `cat`, `cd` and `pwd` read it, and `cp`, `mv`, `rm`, `mkdir` and `rmdir` change it. ROADMAP.md tracks what's built.
 
 **In one line:** a disk in fixed areas, and LilyPad, a small filesystem of our own in the spirit of TempleOS's RedSea: 512-byte blocks, a bitmap of free blocks, directories of 64-byte entries, and every file in one unbroken run of blocks.
 
@@ -75,8 +75,9 @@ Names:
   - From 5.5.5, a file that still fits stays in its run, and any blocks it no longer needs are freed. A file that grows first takes the free blocks right after its run, and moves to a new run only when those are in use. A crash during an in-place save can leave the file part old and part new; 5.5.4 (☆) is the fix.
 - **A directory that changes** moves to a new run the same way. Its entry is then rewritten where it is in its parent, which keeps its size, or in the superblock for the root.
 - **A deleted file or removed directory** leaves its slot free, and the next entry made in that directory takes it. So a directory never shrinks.
+- **A moved file or directory** keeps its blocks and its time. Only its entry moves: its old slot is left free, as a deleted file's is, and it takes a slot in its new directory as a new entry does. A directory can't move inside itself, and a name can't change only its case, because lookups ignore case and find the new name already there.
 - **A new run** is the first free run that's long enough (first fit), looking only from the block after the bitmap to LilyPad's end.
-- **Times** are local time from the CMOS clock, as `date` shows them. `mkimage` takes them from the Windows files it packs. A file's time is when it was last saved. A directory's is when it was made, or later when a file in it was saved or deleted, or a directory in it made or removed. The directories above it keep their own times.
+- **Times** are local time from the CMOS clock, as `date` shows them. `mkimage` takes them from the Windows files it packs. A file's time is when it was last saved. A directory's is when it was made, or later when a file in it was saved or deleted, a directory in it made or removed, or something moved in or out. The directories above it keep their own times.
 
 ## 7. Open files (⚑ 5.6)
 
@@ -95,6 +96,7 @@ Names:
 
 - 32-bit block numbers reach 2 TB.
 - A file needs a free run as long as itself. Free space can end up in runs too short for a big file even when there's enough room in total.
+- A move takes the entry out of one directory, then puts it in the other. If the disk is too full for the second step, or the power goes between the two, the entry is lost and its blocks stay in use; 5.5.4 (☆) is the fix.
 
 ## 10. What uses it
 

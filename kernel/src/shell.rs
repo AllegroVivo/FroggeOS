@@ -240,6 +240,11 @@ fn run_command(
             println!("cat <file>   print a file");
             println!("cd [dir]     change the current directory (/ if none is given)");
             println!("pwd          print the current directory");
+            println!("cp <a> <b>   copy file a to b, or into b if it's a directory");
+            println!("mv <a> <b>   move a to b, or into b if it's a directory");
+            println!("rm [-r] <p>  delete a file, or with -r a directory and all it holds");
+            println!("mkdir <dir>  make a directory");
+            println!("rmdir <dir>  remove an empty directory");
             println!("walk <addr>  show how the page tables map an address");
             println!("selftest     check that the kernel's parts still work");
             println!("vars         list the stored variables");
@@ -330,6 +335,27 @@ fn run_command(
         },
         "cd" => report("cd", fs::cd(cwd, words.next().unwrap_or("/"))),
         "pwd" => println!("{}", cwd),
+        "cp" => match (words.next(), words.next()) {
+            (Some(from), Some(to)) => report("cp", fs::cp(cwd, from, to)),
+            _ => println!("usage: cp <file> <path>"),
+        }
+        "mv" => match (words.next(), words.next()) {
+            (Some(from), Some(to)) => report("mv", fs::mv(cwd, from, to)),
+            _ => println!("usage: mv <path> <path>"),
+        },
+        "rm" => match (words.next(), words.next()) {
+            (Some("-r"), Some(path)) => report("rm", fs::rm(cwd, path, true)),
+            (Some(path), None) if path != "-r" => report("rm", fs::rm(cwd, path, false)),
+            _ => println!("usage: rm [-r] <path>"),
+        }
+        "mkdir" => match words.next() {
+            Some(path) => report("mkdir", fs::mkdir(cwd, path)),
+            None => println!("usage: mkdir <dir>"),
+        }
+        "rmdir" => match words.next() {
+            Some(path) => report("rmdir", fs::rmdir(cwd, path)),
+            None => println!("usage: rmdir <dir>"),
+        }
         "walk" => {
             let word = words.next().unwrap_or("");
             let digits = word.strip_prefix("0x").unwrap_or(word);

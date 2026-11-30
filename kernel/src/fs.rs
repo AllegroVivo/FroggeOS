@@ -3,9 +3,10 @@
 use alloc::string::String;
 use alloc::vec;
 use storage::Partition;
-use storage::lilypad::{LilyPad, join};
+use storage::lilypad::{Entry, LilyPad, Mode, Time, join};
 use crate::ata::{self, Ata};
 use crate::lock::SpinLock;
+use crate::rtc;
 use crate::{print, println};
 
 pub const FIRST_SECTOR: u64 = 2048;
@@ -78,4 +79,89 @@ pub fn cd(cwd: &mut String, path: &str) -> Result<(), &'static str> {
     }
     *cwd = spelled;
     Ok(())
+}
+
+// Copies the file at `from` to/into `to`.
+pub fn cp(cwd: &str, from: &str, to: &str) -> Result<(), &'static str> {
+    with_lilypad(|lilypad| {
+        let entry = lilypad.find(&join(cwd, from))?;
+        if entry.is_directory() {
+            return Err("is a directory");
+        }
+        let contents = lilypad.read(&entry)?;
+        let to = target(lilypad, &entry, &join(&cwd, to))?;
+        let mut copy = lilypad.open(&to, Mode::Write)?;
+        copy.write(&contents)?;
+        lilypad.close(copy, now())
+    })
+}
+
+// Moves the file or directory at `from` to/into `to`.
+pub fn mv(cwd: &str, from: &str, to: &str) -> Result<(), &'static str> {
+    with_lilypad(|lilypad| {
+        let (from, entry) = removable(lilypad, cwd, from)?;
+        let to = target(lilypad, &entry, &join(cwd, to))?;
+        lilypad.rename(&from, &to, now())
+    })
+}
+
+// Deletes the file at `path`, or a directory using `tree`.
+pub fn rm(cwd: &str, path: &str, tree: bool) -> Result<(), &'static str> {
+    with_lilypad(|lilypad| {
+        if !tree {
+            return lilypad.delete(&join(cwd, path), now());
+        }
+        let(path, _) = removable(lilypad, cwd, path)?;
+        lilypad.delete_tree(&path, now())
+    })
+}
+
+// Makes an empty directory at `path`.
+pub fn mkdir(cwd: &str, path: &str) -> Result<(), &'static str> {
+    with_lilypad(|lilypad| lilypad.mkdir(&join(cwd, path), now()))
+}
+
+// Removes the directory at `path`.
+pub fn rmdir(cwd: &str, path: &str) -> Result<(), &'static str> {
+    with_lilypad(|lilypad| {
+        let (path, _) = removable(lilypad, cwd, path)?;
+        lilypad.rmdir(&path, now())
+    })
+}
+
+// Finds `path` for the remove functions.
+fn removable(lilypad: &mut LilyPad<Partition<Ata>>, cwd: &str, path: &str) -> Result<(String, Entry), &'static str> {
+    let (spelled, entry) = lilypad.resolve(&join(cwd, path))?;
+    if spelled == "/" {
+        return Err("may not remove the root directory");
+    }
+    if cwd == spelled || cwd.starts_with(&(spelled.clone() + "/")) {
+        return Err("may not delete the current directory or any parents while inside it");
+    }
+    Ok((spelled, entry))
+}
+
+// The location of `entry` when it's copied over ot moved to `to`.
+fn target(lilypad: &mut LilyPad<Partition<Ata>>, entry: &Entry, to: &str) -> Result<String, &'static str> {
+    let mut to = String::from(to);
+    if lilypad.find(&to).is_ok_and(|found| found.is_directory()) {
+        to = join(&to, entry.name());
+    }
+    if lilypad.find(&to).is_ok() {
+        return Err("already exists");
+    }
+    Ok(to)
+}
+
+// The current time.
+fn now() -> Time {
+    let now = rtc::now();
+    Time {
+        year: now.year,
+        month: now.month,
+        day: now.day,
+        hour: now.hour,
+        minute: now.minute,
+        second: now.second,
+    }
 }

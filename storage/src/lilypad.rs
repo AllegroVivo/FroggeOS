@@ -461,6 +461,49 @@ impl<D: BlockDevice> LilyPad<D> {
         self.disk.flush()
     }
 
+    // Moves the entry at `from` to `to`.
+    pub fn rename(&mut self, from: &str, to: &str, time: Time) -> Result<(), &'static str> {
+        let (chain, name, entry) = self.locate(from)?;
+        let entry = entry.ok_or("no such file or directory")?;
+        let (_, new_name, existing) = self.locate(to)?;
+        if existing.is_some() {
+            return Err("already exists");
+        }
+        // A directory cannot be placed inside itself.
+        let (names, new_names) = (path_names(from)?, path_names(to)?);
+        if new_names.len() > names.len() && names.iter().zip(&new_names).all(|(old, new)| old.eq_ignore_ascii_case(new)) {
+            return Err("a directory may not be placed within itself");
+        }
+        let moved = Entry::new(new_name, entry.flags, entry.first, entry.size, entry.time)?;
+        self.change(&chain, name, None, time)?;
+        let (chain, new_name, _) = self.locate(to)?;
+        self.change(&chain, new_name, Some(moved), time)?;
+        self.disk.flush()
+    }
+
+    // Deletes the entry at `path`.
+    pub fn delete_tree(&mut self, path: &str, time: Time) -> Result<(), &'static str> {
+        let (_, _, entry) = self.locate(path)?;
+        entry.ok_or("no such file or directory")?;
+        let mut found = vec![String::from(path)];
+        let mut directories = Vec::new();
+        while let Some(path) = found.pop() {
+            let entry = self.find(&path)?;
+            if entry.is_directory() {
+                for child in self.list(&entry)? {
+                    found.push(join(&path, child.name()));
+                }
+                directories.push(path);
+            } else {
+                self.delete(&path, time)?;
+            }
+        }
+        while let Some(path) = directories.pop() {
+            self.rmdir(&path, time)?;
+        }
+        Ok(())
+    }
+
     fn locate<'p>(&mut self, path: &'p str) -> Result<(Vec<Entry>, &'p str, Option<Entry>), &'static str> {
         let mut names = path_names(path)?;
         let name = names.pop().ok_or("that's the root directory")?;

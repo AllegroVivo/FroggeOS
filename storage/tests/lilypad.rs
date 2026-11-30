@@ -1016,3 +1016,142 @@ fn closing_fails_if_the_files_place_has_gone() {
     // Neither left blocks behind: the root, and thing/ with no blocks.
     assert_eq!(lilypad.used(), Ok(9));
 }
+
+#[test]
+fn rename_moves_an_entry_but_not_its_blocks() {
+    let (disk, mut lilypad) = shared_sample();
+    let hello = lilypad.find("/docs/hello.txt").unwrap();
+    assert_eq!(lilypad.rename("/docs/hello.txt", "/Hi.txt", LATER), Ok(()));
+    // The entry has its new name, with the same blocks, size and time.
+    let hi = lilypad.find("/hi.txt").unwrap();
+    assert_eq!((hi.name(), hi.first, hi.size, hi.time), ("Hi.txt", hello.first, hello.size, TIME));
+    assert_eq!(lilypad.find("/docs/hello.txt").err(), Some("no such file or directory"));
+    // Both directories changed, so both get the time. One flush ends it, and
+    // no blocks were used up or left behind.
+    assert_eq!(lilypad.find("/docs").unwrap().time, LATER);
+    assert_eq!(lilypad.superblock().root.time, LATER);
+    assert_eq!(flushes(&disk.take_log()), (1, true));
+    assert_eq!(lilypad.used(), Ok(9));
+    // It's all there after mounting the disk again.
+    let mut again = LilyPad::mount(disk).unwrap();
+    assert_eq!(contents(&mut again, "/hi.txt"), b"Hello from LilyPad!");
+    let docs = again.find("/docs").unwrap();
+    assert_eq!(names(&again.list(&docs).unwrap()), ["empty.txt"]);
+}
+
+#[test]
+fn a_rename_in_the_same_directory_reuses_the_slot() {
+    let mut lilypad = sample_lilypad();
+    assert_eq!(lilypad.rename("/README.TXT", "/Notes.txt", LATER), Ok(()));
+    assert_eq!(contents(&mut lilypad, "/notes.txt"), b"Welcome!");
+    // README.TXT's slot was freed first, so the new entry takes its place.
+    let root = lilypad.superblock().root;
+    assert_eq!(names(&lilypad.list(&root).unwrap()), ["Notes.txt", "big.bin", "docs"]);
+    assert_eq!((root.size, root.time), (3 * 64, LATER));
+}
+
+#[test]
+fn a_directory_moves_with_everything_in_it() {
+    let (disk, mut lilypad) = shared_sample();
+    lilypad.mkdir("/papers", TIME).unwrap();
+    assert_eq!(lilypad.rename("/docs", "/papers/Docs", LATER), Ok(()));
+    assert_eq!(lilypad.find("/docs").err(), Some("no such file or directory"));
+    // Only its place changed, not what's in it, so it keeps its time.
+    let docs = lilypad.find("/papers/docs").unwrap();
+    assert_eq!((docs.name(), docs.is_directory(), docs.time), ("Docs", true, TIME));
+    assert_eq!(lilypad.find("/papers").unwrap().time, LATER);
+    // Its files came with it. papers/ took one more block.
+    let mut again = LilyPad::mount(disk).unwrap();
+    assert_eq!(contents(&mut again, "/papers/docs/hello.txt"), b"Hello from LilyPad!");
+    assert_eq!(again.used(), Ok(10));
+}
+
+#[test]
+fn rename_refuses_what_it_cant_do() {
+    let (disk, mut lilypad) = shared_sample();
+    assert_eq!(lilypad.rename("/nothing", "/x", LATER), Err("no such file or directory"));
+    assert_eq!(lilypad.rename("/", "/x", LATER), Err("that's the root directory"));
+    // The new name mustn't be taken, whatever its case, so a name can't
+    // change only its case either.
+    assert_eq!(lilypad.rename("/README.TXT", "/big.bin", LATER), Err("already exists"));
+    assert_eq!(lilypad.rename("/README.TXT", "/DOCS", LATER), Err("already exists"));
+    assert_eq!(lilypad.rename("/README.TXT", "/readme.txt", LATER), Err("already exists"));
+    // The new place has to be a directory that's there.
+    assert_eq!(lilypad.rename("/README.TXT", "/nowhere/x", LATER), Err("no such file or directory"));
+    assert_eq!(lilypad.rename("/README.TXT", "/big.bin/x", LATER), Err("not a directory"));
+    assert_eq!(lilypad.rename("/docs", "/", LATER), Err("that's the root directory"));
+    // A directory can't go inside itself, however the path is spelled.
+    assert_eq!(lilypad.rename("/docs", "/docs/inside", LATER), Err("a directory may not be placed within itself"));
+    assert_eq!(lilypad.rename("/docs", "/DOCS/./x/../inside", LATER), Err("a directory may not be placed within itself"));
+    // The new name follows the rules.
+    let long = format!("/{}", "x".repeat(33));
+    assert_eq!(lilypad.rename("/README.TXT", &long, LATER), Err("a name is 1 to 32 printable ASCII characters, without spaces or '/'"));
+    // Nothing was written.
+    assert!(disk.take_log().is_empty());
+}
+
+#[test]
+fn a_directory_can_move_into_one_whose_name_starts_like_its_own() {
+    let mut lilypad = sample_lilypad();
+    lilypad.mkdir("/doc", TIME).unwrap();
+    // docs/ starts with the letters of doc/, but it isn't inside doc/.
+    assert_eq!(lilypad.rename("/doc", "/docs/doc", LATER), Ok(()));
+    assert!(lilypad.find("/docs/doc").unwrap().is_directory());
+}
+
+#[test]
+fn delete_tree_deletes_a_directory_and_everything_in_it() {
+    let (disk, mut lilypad) = shared_sample();
+    // games/ holds a file and frog/, which holds two more files and an empty
+    // directory.
+    for path in ["/games", "/games/frog", "/games/frog/empty"] {
+        lilypad.mkdir(path, TIME).unwrap();
+    }
+    for path in ["/games/list.txt", "/games/frog/hop.rbt", "/games/frog/jump.rbt"] {
+        let mut file = lilypad.open(path, Mode::Write).unwrap();
+        file.write(&[1; 700]).unwrap();
+        lilypad.close(file, TIME).unwrap();
+    }
+    assert_eq!(lilypad.used(), Ok(9 + 2 + 3 * 2));
+    disk.take_log();
+    assert_eq!(lilypad.delete_tree("/Games", LATER), Ok(()));
+    // Every block they had is free again, the root got the time, and the
+    // last thing written was a flush.
+    assert_eq!(lilypad.find("/games").err(), Some("no such file or directory"));
+    assert_eq!(lilypad.used(), Ok(9));
+    assert_eq!(lilypad.superblock().root.time, LATER);
+    assert!(flushes(&disk.take_log()).1);
+    let mut again = LilyPad::mount(disk).unwrap();
+    assert_eq!(again.used(), Ok(9));
+    assert_eq!(again.find("/games").err(), Some("no such file or directory"));
+}
+
+#[test]
+fn delete_tree_deletes_a_file_too_but_never_the_root() {
+    let (disk, mut lilypad) = shared_sample();
+    // What it refuses, it refuses before deleting anything.
+    assert_eq!(lilypad.delete_tree("/", LATER), Err("that's the root directory"));
+    assert_eq!(lilypad.delete_tree("/docs/..", LATER), Err("that's the root directory"));
+    assert_eq!(lilypad.delete_tree("/nothing", LATER), Err("no such file or directory"));
+    assert!(disk.take_log().is_empty());
+    assert_eq!(lilypad.delete_tree("/big.bin", LATER), Ok(()));
+    assert_eq!(lilypad.find("/big.bin").err(), Some("no such file or directory"));
+    assert_eq!(lilypad.used(), Ok(9 - 3));
+}
+
+#[test]
+fn delete_tree_works_up_from_the_deepest_directory() {
+    let mut lilypad = sample_lilypad();
+    // 20 directories, one inside the next, each with a file.
+    let mut path = String::new();
+    for _ in 0..20 {
+        path.push_str("/deep");
+        lilypad.mkdir(&path, TIME).unwrap();
+        let mut file = lilypad.open(&format!("{}/note.txt", path), Mode::Write).unwrap();
+        file.write(b"down").unwrap();
+        lilypad.close(file, TIME).unwrap();
+    }
+    assert_eq!(lilypad.used(), Ok(9 + 20 + 20));
+    assert_eq!(lilypad.delete_tree("/deep", LATER), Ok(()));
+    assert_eq!(lilypad.used(), Ok(9));
+}
