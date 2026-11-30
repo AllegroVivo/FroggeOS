@@ -410,19 +410,18 @@ impl<D: BlockDevice> LilyPad<D> {
             return Ok(());
         }
         let (chain, name, old) = self.locate(&file.path)?;
-        let mut entry = match old {
+        let old = match old {
             Some(old) if old.is_directory() => return Err("is a directory"),
             Some(old) => old,
             None => Entry::new(name, 0, 0, 0, time)?,
         };
-        entry.first = self.allocate(blocks(file.contents.len() as u64))?;
+        let mut entry = old;
+        entry.first = self.place(&old, file.contents.len() as u64)?;
         self.write_at(entry.first, &file.contents)?;
         entry.size = file.contents.len() as u64;
         entry.time = time;
         self.change(&chain, name, Some(entry), time)?;
-        if let Some(old) = old {
-            self.free(old.first, blocks(old.size))?;
-        }
+        self.free_unused(&old, &entry)?;
         self.disk.flush()
     }
 
@@ -532,7 +531,7 @@ impl<D: BlockDevice> LilyPad<D> {
             None => contents.extend_from_slice(&bytes),
         }
         let mut directory = old;
-        directory.first = self.allocate(blocks(contents.len() as u64))?;
+        directory.first = self.place(&old, contents.len() as u64)?;
         self.write_at(directory.first, &contents)?;
         directory.size = contents.len() as u64;
         directory.time = time;
@@ -546,7 +545,7 @@ impl<D: BlockDevice> LilyPad<D> {
             siblings[i * ENTRY_SIZE..(i + 1) * ENTRY_SIZE].copy_from_slice(&directory.to_bytes());
             self.write_at(parent.first, &siblings)?;
         }
-        self.free(old.first, blocks(old.size))
+        self.free_unused(&old, &directory)
     }
 
     // Writes `contents` into blocks from `first` on.
@@ -557,6 +556,45 @@ impl<D: BlockDevice> LilyPad<D> {
             self.disk.write(first as u64 + i as u64, &block)?;
         }
         Ok(())
+    }
+
+    // Where `size` bytes go when what `old` holds is saved again.
+    fn place(&mut self, old: &Entry, size: u64) -> Result<u32, &'static str> {
+        let (had, needs) = (blocks(old.size), blocks(size));
+        if needs == 0 {
+            return Ok(0);
+        }
+        if had > 0 && (needs <= had || self.take(old.first + had, needs - had)?) {
+            return Ok(old.first);
+        }
+        self.allocate(needs)
+    }
+
+    // Makes `count` blocks from `first` used if they're all free.
+    fn take(&mut self, first: u32, count: u32) -> Result<bool, &'static str> {
+        if first as u64 + count as u64 > self.superblock.blocks as u64 {
+            return Ok(false);
+        }
+        let start = self.superblock.bitmap_start;
+        let mut bitmap = Bitmap::read(&mut self.disk, start, self.superblock.blocks)?;
+        if (first..first + count).any(|block| bitmap.is_used(block)) {
+            return Ok(false);
+        }
+        for block in first..first + count {
+            bitmap.mark_used(block);
+        }
+        bitmap.write(&mut self.disk, start)?;
+        Ok(true)
+    }
+
+    // Frees the blocks of `old`'s run what ` new` doesn't use.
+    fn free_unused(&mut self, old: &Entry, new: &Entry) -> Result<(), &'static str> {
+        let (had, has) = (blocks(old.size), blocks(new.size));
+        if new.first == old.first {
+            self.free(old.first + has, had.saturating_sub(has))
+        } else {
+            self.free(old.first, had)
+        }
     }
 }
 

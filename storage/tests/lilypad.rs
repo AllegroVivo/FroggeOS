@@ -790,8 +790,8 @@ fn writing_replaces_a_file_but_keeps_its_name() {
     let big = lilypad.find("/big.bin").unwrap();
     assert_eq!((big.name(), big.size, big.time), ("big.bin", 10, LATER));
     assert_eq!(lilypad.read(&big), Ok(b"0123456789".to_vec()));
-    // The 3 old blocks are free again, and the file takes 1 new one.
-    assert_eq!(lilypad.used(), Ok(9 - 3 + 1));
+    // It keeps the first of its 3 blocks, and the other 2 are free again.
+    assert_eq!(lilypad.used(), Ok(9 - 2));
     // The root still has its 3 entries, in the same order.
     let root = lilypad.superblock().root;
     assert_eq!(names(&lilypad.list(&root).unwrap()), ["README.TXT", "big.bin", "docs"]);
@@ -800,7 +800,7 @@ fn writing_replaces_a_file_but_keeps_its_name() {
     lilypad.close(file, LATER).unwrap();
     let readme = lilypad.find("/README.TXT").unwrap();
     assert_eq!((readme.first, readme.size), (0, 0));
-    assert_eq!(lilypad.used(), Ok(9 - 3 + 1 - 1));
+    assert_eq!(lilypad.used(), Ok(9 - 2 - 1));
 }
 
 #[test]
@@ -870,6 +870,8 @@ fn a_full_directory_grows_into_a_new_run() {
     lilypad.close(file, LATER).unwrap();
     let docs = lilypad.find("/docs").unwrap();
     assert_eq!(docs.size, 9 * 64);
+    // It was in block 7, with the root right after it, so it moved.
+    assert_ne!(docs.first, 7);
     let listed = ["hello.txt", "1.txt", "empty.txt", "2.txt", "3.txt", "4.txt", "5.txt", "6.txt", "7.txt"];
     assert_eq!(names(&lilypad.list(&docs).unwrap()), listed);
     // Everything reads back after mounting the disk again.
@@ -955,7 +957,8 @@ fn only_empty_directories_are_removed() {
 #[test]
 fn a_file_is_saved_to_a_new_run_before_its_old_one_is_freed() {
     let (disk, mut lilypad) = shared_sample();
-    // README.TXT is in block 2.
+    // README.TXT is in block 2, and big.bin starts in block 3, so 600 bytes,
+    // which need 2 blocks, move it to a new run.
     let mut file = lilypad.open("/README.TXT", Mode::Write).unwrap();
     file.write(&[7; 600]).unwrap();
     lilypad.close(file, LATER).unwrap();
@@ -1153,5 +1156,117 @@ fn delete_tree_works_up_from_the_deepest_directory() {
     }
     assert_eq!(lilypad.used(), Ok(9 + 20 + 20));
     assert_eq!(lilypad.delete_tree("/deep", LATER), Ok(()));
+    assert_eq!(lilypad.used(), Ok(9));
+}
+
+#[test]
+fn a_file_that_still_fits_stays_in_its_run() {
+    let (disk, mut lilypad) = shared_sample();
+    // big.bin has blocks 3 to 5. Its new 1,000 bytes need only 2 of them, so
+    // it keeps blocks 3 and 4.
+    let mut file = lilypad.open("/big.bin", Mode::Write).unwrap();
+    file.write(&[7; 1000]).unwrap();
+    lilypad.close(file, LATER).unwrap();
+    let big = lilypad.find("/big.bin").unwrap();
+    assert_eq!((big.first, big.size, big.time), (3, 1000, LATER));
+    assert_eq!(contents(&mut lilypad, "/big.bin"), [7; 1000]);
+    // It wrote its own blocks, then the root, then the root's entry in the
+    // superblock, and only then the bitmap, to free block 5. Then a flush.
+    assert_eq!(disk.take_log(), [Some(3), Some(4), Some(8), Some(0), Some(1), None]);
+    assert_eq!(lilypad.used(), Ok(9 - 1));
+    assert_eq!(lilypad.allocate(1), Ok(5));
+    // The rest of its last block is zeros, where the old contents went on.
+    let last = read_block(&mut disk.clone(), 4);
+    assert_eq!((&last[..488], &last[488..]), (&[7; 488][..], &[0; 24][..]));
+    // A file that keeps its length stays too.
+    let mut file = lilypad.open("/README.TXT", Mode::Write).unwrap();
+    file.write(b"Bonjour!").unwrap();
+    lilypad.close(file, LATER).unwrap();
+    assert_eq!(lilypad.find("/README.TXT").unwrap().first, 2);
+    assert_eq!(read_block(&mut disk.clone(), 2)[..8], *b"Bonjour!");
+}
+
+#[test]
+fn a_file_that_grows_takes_the_free_blocks_right_after_it() {
+    let mut lilypad = sample_lilypad();
+    // Deleting hello.txt frees block 6, right after big.bin's blocks 3 to 5.
+    lilypad.delete("/docs/hello.txt", LATER).unwrap();
+    let mut file = lilypad.open("/big.bin", Mode::Append).unwrap();
+    file.write(&[1; 500]).unwrap();
+    lilypad.close(file, LATER).unwrap();
+    // 2,000 bytes need 4 blocks, so big.bin took block 6 and stayed put.
+    let big = lilypad.find("/big.bin").unwrap();
+    assert_eq!((big.first, big.size), (3, 2000));
+    assert_eq!(lilypad.used(), Ok(9));
+    let mut expected = big_contents();
+    expected.extend_from_slice(&[1; 500]);
+    assert_eq!(contents(&mut lilypad, "/big.bin"), expected);
+    // docs/ is in block 7, so a fifth block means a move, to the first free
+    // run. Its 4 old blocks are freed once it's there.
+    let mut file = lilypad.open("/big.bin", Mode::Append).unwrap();
+    file.write(&[2; 100]).unwrap();
+    lilypad.close(file, LATER).unwrap();
+    let big = lilypad.find("/big.bin").unwrap();
+    assert_eq!((big.first, big.size), (9, 2100));
+    assert_eq!(lilypad.used(), Ok(9 - 4 + 5));
+    expected.extend_from_slice(&[2; 100]);
+    assert_eq!(contents(&mut lilypad, "/big.bin"), expected);
+}
+
+#[test]
+fn a_directory_changes_where_it_is() {
+    let (disk, mut lilypad) = shared_sample();
+    // Making a directory rewrites the root in its block, 8, then its entry
+    // in the superblock, and needs nothing from the bitmap.
+    lilypad.mkdir("/games", LATER).unwrap();
+    assert_eq!(disk.take_log(), [Some(8), Some(0), None]);
+    // Deleting a file rewrites docs/ in block 7, then its entry in the root,
+    // and the bitmap changes only to free the file's block.
+    lilypad.delete("/docs/hello.txt", LATER).unwrap();
+    assert_eq!(disk.take_log(), [Some(7), Some(8), Some(1), None]);
+    assert_eq!(lilypad.find("/docs").unwrap().first, 7);
+    assert_eq!(lilypad.superblock().root.first, 8);
+}
+
+#[test]
+fn a_directory_that_needs_another_block_takes_the_next_one_if_free() {
+    let mut lilypad = sample_lilypad();
+    // The root, in block 8, has 3 entries. Five more fill its block.
+    for i in 1..=5 {
+        lilypad.mkdir(&format!("/d{i}"), LATER).unwrap();
+    }
+    let root = lilypad.superblock().root;
+    assert_eq!((root.first, root.size), (8, 512));
+    // The ninth entry needs a second block, and block 9 is free, so the root
+    // takes it and stays where it is.
+    lilypad.mkdir("/d6", LATER).unwrap();
+    let root = lilypad.superblock().root;
+    assert_eq!((root.first, root.size), (8, 9 * 64));
+    assert_eq!(lilypad.used(), Ok(10));
+    assert_eq!(lilypad.list(&root).unwrap().len(), 9);
+}
+
+#[test]
+fn a_full_lilypad_can_still_move_and_delete() {
+    let mut lilypad = sample_lilypad();
+    // One file takes all 55 free blocks, 9 to 63, and the root takes its
+    // entry in the block it already has.
+    let mut file = lilypad.open("/fill.bin", Mode::Write).unwrap();
+    file.write(&[3; 55 * 512]).unwrap();
+    lilypad.close(file, LATER).unwrap();
+    assert_eq!(lilypad.used(), Ok(64));
+    // Nothing that needs a block fits now: not a new file, and not fill.bin
+    // growing past the end of LilyPad.
+    let full = Err("LilyPad has no free run of that length");
+    for path in ["/more.txt", "/fill.bin"] {
+        let mut file = lilypad.open(path, Mode::Append).unwrap();
+        file.write(b"x").unwrap();
+        assert_eq!(lilypad.close(file, LATER), full);
+    }
+    assert_eq!(lilypad.find("/fill.bin").unwrap().size, 55 * 512);
+    // Taking an entry out of a directory needs no blocks, so moving and
+    // deleting still work.
+    assert_eq!(lilypad.rename("/README.TXT", "/docs/README.TXT", LATER), Ok(()));
+    assert_eq!(lilypad.delete("/fill.bin", LATER), Ok(()));
     assert_eq!(lilypad.used(), Ok(9));
 }
