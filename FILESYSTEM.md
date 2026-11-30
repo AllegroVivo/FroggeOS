@@ -19,7 +19,7 @@
 
 Stage 2 never reads LilyPad, and LilyPad doesn't record where the kernel is. Sector 2047, the last one in the kernel's area, is for tests: the selftest may write it, as long as it puts back what was there.
 
-**A build keeps LilyPad.** `build.ps1` rewrites sectors 0–2047 (boot, stage 2 and the kernel) on every build and leaves LilyPad alone, so files saved inside FroggeOS survive the next build. It packs `files/` into a fresh LilyPad only when `disk.img` doesn't exist yet, or when it's run with `-Fresh`.
+**A build keeps LilyPad.** `build.ps1` rewrites sectors 0–2047 (boot, stage 2 and the kernel) on every build and leaves LilyPad alone, so files saved inside FroggeOS survive the next build. It packs `files/` into a fresh LilyPad only when `disk.img` doesn't exist yet or isn't 8 MB, or when it's run with `-Fresh`. `build.ps1 -SelfTest` boots the kept disk too.
 
 ## 2. Blocks
 
