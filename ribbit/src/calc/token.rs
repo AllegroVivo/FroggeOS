@@ -89,7 +89,7 @@ pub(super) fn tokenize<'a>(
     let mut chars = text.char_indices().peekable();
     while let Some((start, c)) = chars.next() {
         let token = match c {
-            ' ' | '\t' | '\n' => continue,
+            ' ' | '\t' | '\r' | '\n' => continue,
             '+' if chars.next_if(|&(_, d)| d == '+').is_some() => Token::PlusPlus,
             '-' if chars.next_if(|&(_, d)| d == '-').is_some() => Token::MinusMinus,
             '+' if chars.next_if(|&(_, d)| d == '=').is_some() => Token::Compound(Op::Add),

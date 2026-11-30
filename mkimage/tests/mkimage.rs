@@ -132,14 +132,15 @@ fn a_folder_is_packed_with_everything_in_it() {
     let names: Vec<&str> = inner.iter().map(|entry| entry.name()).collect();
     assert_eq!(names, ["empty.txt", "hello.txt"]);
     let layout = |entry: &Entry| (entry.flags, entry.first, entry.size);
-    assert_eq!(layout(&top[0]), (0, 5, 10));
+    assert_eq!(layout(&top[0]), (0, 5, 9));
     assert_eq!(layout(&top[1]), (0, 6, 1500));
     assert_eq!(layout(&inner[0]), (0, 0, 0));
     assert_eq!(layout(&inner[1]), (0, 9, 19));
     assert_eq!(layout(&top[2]), (DIRECTORY, 10, 2 * ENTRY_SIZE as u64));
     assert_eq!(layout(&top[3]), (DIRECTORY, 0, 0));
     assert_eq!(layout(&root), (DIRECTORY, 11, 4 * ENTRY_SIZE as u64));
-    assert_eq!(contents(&disk, &top[0]), b"Welcome!\r\n");
+    // README.TXT is a text file, so its CR is gone.
+    assert_eq!(contents(&disk, &top[0]), b"Welcome!\n");
     assert_eq!(contents(&disk, &top[1]), big);
     assert_eq!(contents(&disk, &inner[1]), b"Hello from LilyPad!");
 
@@ -261,4 +262,34 @@ fn missing_files_are_reported() {
     let (worked, errors) = mkimage(&[&image, &no_folder]);
     assert!(!worked && errors.starts_with(&format!("mkimage: {}: ", no_folder.display())), "{errors}");
     assert!(untouched(&image, 8 * MB));
+}
+
+#[test]
+fn text_files_lose_their_crs() {
+    let dir = scratch("text");
+    let files = dir.join("files");
+    fs::create_dir(&files).unwrap();
+    // .txt and .rbt files are text, whatever the case of the extension, and
+    // every CR goes, even one that isn't before an LF.
+    fs::write(files.join("notes.txt"), b"one\r\ntwo\r\n").unwrap();
+    fs::write(files.join("Hop.RBT"), b"Hop();\r\n").unwrap();
+    fs::write(files.join("odd.txt"), b"a\rb").unwrap();
+    // Every other file is copied byte for byte, CRs and all.
+    fs::write(files.join("data.bin"), b"\r\n").unwrap();
+    fs::write(files.join("notes.txt.bak"), b"one\r\n").unwrap();
+    fs::write(files.join("txt"), b"\r").unwrap();
+    let image = image(&dir, 8 * MB);
+    assert_eq!(mkimage(&[&image, &files]), (true, String::new()));
+    let disk = fs::read(&image).unwrap();
+    let top = entries(&disk, &superblock(&disk).root);
+    let packed: Vec<(&str, &[u8])> = top.iter().map(|entry| (entry.name(), contents(&disk, entry))).collect();
+    let expected: [(&str, &[u8]); 6] = [
+        ("Hop.RBT", b"Hop();\n"),
+        ("data.bin", b"\r\n"),
+        ("notes.txt", b"one\ntwo\n"),
+        ("notes.txt.bak", b"one\r\n"),
+        ("odd.txt", b"ab"),
+        ("txt", b"\r"),
+    ];
+    assert_eq!(packed, expected);
 }

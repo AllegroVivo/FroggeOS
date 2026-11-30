@@ -63,7 +63,11 @@ fn pack(packer: &mut Packer, folder: &Path) -> Result<Vec<u8>, String> {
         let (flags, contents) = if metadata.is_dir() {
             (DIRECTORY, pack(packer, &path)?)
         } else {
-            (0, fs::read(&path).map_err(|error| at(&path, error))?)
+            let mut contents = fs::read(&path).map_err(|error| at(&path, error))?;
+            if is_text(&path) {
+                contents.retain(|&byte| byte != b'\r');
+            }
+            (0, contents)
         };
         let first = packer.add(&contents).map_err(|error| at(&path, error))?;
         let name = path.file_name().unwrap().to_string_lossy();
@@ -71,6 +75,12 @@ fn pack(packer: &mut Packer, folder: &Path) -> Result<Vec<u8>, String> {
         directory.extend_from_slice(&entry.to_bytes());
     }
     Ok(directory)
+}
+
+// Whether the entry at `path` is a text file.
+fn is_text(path: &Path) -> bool {
+    path.extension().is_some_and(|extension|
+        extension.eq_ignore_ascii_case("txt") || extension.eq_ignore_ascii_case("rbt"))
 }
 
 // An error message indicating the file or folder it pertains to.

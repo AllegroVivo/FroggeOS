@@ -1005,3 +1005,17 @@ fn running_positions() {
     let fib = ["Int64 Fib(Int64 n) { if (n < 2) { return n; } return Fib(n - 1) + Fib(n - 2); }"];
     assert_eq!(before_mistake_after(&fib, "1 + Fib(20);", 1000), Some("1 + "));
 }
+
+#[test]
+fn carriage_returns_only_separate_tokens() {
+    // A script saved on Windows ends its lines with \r\n. The \r is skipped
+    // like a space, so the script reads the same as with \n alone.
+    assert!(!is_complete("Int64 Sq(Int64 n) {\r\n"));
+    assert!(is_complete("Int64 Sq(Int64 n) {\r\n    return n * n;\r\n}\r\n"));
+    check(&[
+        ("Int64 Sq(Int64 n) {\r\n    return n * n;\r\n}\r\n", ""),
+        ("Sq(7);\r", "49"),
+        ("Int64 a = 1;\r\nInt64 b = 2;\r\na + b;", "3"),
+        ("1 +\r2;", "3"),
+    ]);
+}

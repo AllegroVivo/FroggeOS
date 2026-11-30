@@ -89,7 +89,7 @@ Names:
 
 - **Lines end with LF** (`\n`) alone, as on Unix. Ribbit's tokenizer and `cat` skip a stray CR, so a file with Windows line endings still works.
 - **Text is ASCII for now.** Ribbit won't read bytes above 0x7F into a String until strings can hold all of code page 437 (LANGUAGE.md §4), the character set the screen shows. After that, text is CP437.
-- **mkimage converts text files** (`.txt` and `.rbt`) as it packs them. It removes the CRs, and once text is CP437, it also converts UTF-8 to CP437 and refuses any character CP437 doesn't have. Every other file is copied byte for byte.
+- **mkimage converts text files** (`.txt` and `.rbt`, in any case) as it packs them. It removes the CRs, and once text is CP437, it also converts UTF-8 to CP437 and refuses any character CP437 doesn't have. Every other file is copied byte for byte.
 
 ## 9. Limits
 
