@@ -13,21 +13,22 @@ use crate::{print, println};
 // A check returns Ok or Err.
 type Check = fn() -> Result<(), &'static str>;
 
-const CHECKS: [(&str, Check); 14] = [
-    ("heap",    check_heap),
-    ("growth",  check_growth),
-    ("frames",  check_frames),
-    ("paging",  check_paging),
-    ("spaces",  check_spaces),
-    ("ram",     check_ram),
-    ("apic",    check_apic),
-    ("timer",   check_timer),
-    ("clock",   check_clock),
-    ("Ribbit",  check_ribbit),
-    ("ramdisk", check_ramdisk),
-    ("ata",     check_ata),
-    ("lilypad", check_lilypad),
-    ("lookup",  check_lookup),
+const CHECKS: [(&str, Check); 15] = [
+    ("heap",        check_heap),
+    ("growth",      check_growth),
+    ("frames",      check_frames),
+    ("paging",      check_paging),
+    ("spaces",      check_spaces),
+    ("ram",         check_ram),
+    ("apic",        check_apic),
+    ("timer",       check_timer),
+    ("clock",       check_clock),
+    ("Ribbit",      check_ribbit),
+    ("ramdisk",     check_ramdisk),
+    ("ata",         check_ata),
+    ("lilypad",     check_lilypad),
+    ("lookup",      check_lookup),
+    ("commands",    shell::check_commands),
 ];
 
 pub fn run() -> bool {

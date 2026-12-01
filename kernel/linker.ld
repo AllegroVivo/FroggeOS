@@ -8,7 +8,14 @@ SECTIONS {
         *(.text .text.*)
     }
 
-    .rodata : { *(.rodata .rodata.*) }
+    .rodata : { 
+        *(.rodata .rodata.*)
+        /* Every command declared by the `command!` macro */
+        . = ALIGN(8);
+        __commands_start = .;
+        KEEP(*(.commands))
+        __commands_end = .; 
+    }
 
     .data : { 
         *(.data .data.*)

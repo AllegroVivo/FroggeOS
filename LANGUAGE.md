@@ -42,7 +42,7 @@ At the prompt:
 ```
 > uptime
 12.4 s
-> beep 440 --ms 200
+> play C4 E4 G4
 > Int64 x = 6 * 7;
 42
 > x + 1;
@@ -55,7 +55,7 @@ x is 2A
 
 ## 2. The prompt: commands and code
 
-- **The first word decides.** If it's a registered command, the line is a command: plain words plus `-f`/`--flag` options. They're checked against the arguments the command declares, like Python's argparse, and there's no `;`. Double quotes make one argument out of several words (`echo "two  spaces"`), and `\"` inside them is a quote. An option's value follows a space or an `=`: `--ms 200` or `--ms=200`. `help beep` and `beep --help` print usage text generated from those declarations (step 6.6.1). Until then, the shell's current commands keep working as they do now.
+- **The first word decides.** If it's a registered command, the line is a command: plain words plus `-f`/`--flag` options. They're checked against the arguments the command declares, like Python's argparse, and there's no `;`. Double quotes make one argument out of several words (`echo "two  spaces"`), and `\"` inside them is a quote. An option's value follows a space or an `=`: `--ms 200` or `--ms=200`. `help cp` and `cp --help` print usage text generated from those declarations, and a plain `help` lists every command's name.
 - **Anything else is code,** and it needs its `;`. Declarations, `using`, functions and classes typed at the prompt last for the whole session. If the last statement is an expression, its value is printed.
 - **A block can span lines.** While a `{` is still open, the prompt shows `. ` and keeps reading. A new line only separates tokens, so `;` still goes between statements. To give up on a block, press Enter on a blank `. ` line: it runs what's there, which reports the missing `}`.
 - **A mistake is pointed at.** A `^` goes under the spot, either on the line just typed or on a copy of an earlier line of the block, whose number the message gives. A missing token is pointed at just after the token before it, as in C#. A mistake found while running points at the operator, name, `[` or call that went wrong, or at the start of its statement when the whole statement is at fault (such as assigning to a `const`). One inside a function points at the call on the line that was typed. If the line printed something first, the line is shown again above the `^`.
@@ -65,17 +65,17 @@ x is 2A
 - **`#include` shares.** `#include "lib.rbt";` runs another file in the current scope, so its functions and variables stay. Inside a file, that's how one file uses another; typed at the prompt, it loads a library into the session. A relative path starts from the including file's directory, or at the prompt from the current one.
 - **At boot,** `/Startup.rbt` runs if it exists, in its own scope like `run`. A mistake in it is reported, and the shell still starts.
 
-A command is declared in Rust, roughly like this. It's a design sketch, not final code:
+A command is declared in Rust, next to its code in `kernel/src/shell.rs`, and `ribbit::command` parses it. `command!` puts the declaration in the kernel's `.commands` section, and the linker gathers every one, so there's no list to add it to:
 
 ```rust
-Command {
-    name: "beep",
-    about: "Play a tone on the PC speaker.",
+command! {
+    name: "rm",
+    about: "Deletes a file or directory (using -r)",
     args: &[
-        Arg::positional("hz", Kind::Int64, "frequency in Hz"),
-        Arg::option("ms", Kind::Int64, "how long, in milliseconds").default(100),
+        Arg::flag("recursive", "r", "delete a directory and all of its contents"),
+        Arg::positional("path", Kind::Text, "the file or directory to remove"),
     ],
-    run: beep,
+    run: |values, shell| report("rm", fs::rm(shell.cwd, values.text("path"), values.flag("recursive"))),
 }
 ```
 

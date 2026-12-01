@@ -5,6 +5,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::arch::asm;
 use ribbit::{calc, notes};
+use ribbit::command::{Arg, Kind, Values, explain, parse, split, usage};
 use storage::{BlockDevice, SECTOR_SIZE};
 use crate::{ata, boot, frames, fs, heap, keyboard, paging, rtc, selftest, speaker, timer, vga};
 use crate::keyboard::Key;
@@ -59,7 +60,7 @@ pub fn run(boot_info: &boot::BootInfo) -> ! {
                     pending.clear();
                 }
                 max = show_prompt(&cwd);
-            },
+            }
             Key::Char('\x08') => {
                 if pos > 0 {
                     line.copy_within(pos..len, pos - 1);
@@ -68,7 +69,7 @@ pub fn run(boot_info: &boot::BootInfo) -> ! {
                     vga::cursor_left(1);
                     redraw(&line[pos..len], 1);
                 }
-            },
+            }
             Key::Char(c) => {
                 if len < max {
                     line.copy_within(pos..len, pos + 1);
@@ -78,34 +79,34 @@ pub fn run(boot_info: &boot::BootInfo) -> ! {
                     print!("{}", c);
                     redraw(&line[pos..len], 0);
                 }
-            },
+            }
             Key::Delete => {
                 if pos < len {
                     line.copy_within(pos + 1..len, pos);
                     len -= 1;
                     redraw(&line[pos..len], 1);
                 }
-            },
+            }
             Key::Left => {
                 if pos > 0 {
                     pos -= 1;
                     vga::cursor_left(1);
                 }
-            },
+            }
             Key::Right => {
                 if pos < len {
                     print!("{}", line[pos] as char);
                     pos += 1;
                 }
-            },
+            }
             Key::Home => {
                 vga::cursor_left(pos);
                 pos = 0;
-            },
+            }
             Key::End => {
                 print!("{}", core::str::from_utf8(&line[pos..len]).unwrap());
                 pos = len;
-            },
+            }
             Key::Up => {
                 if let Some(entry) = recall(&history, back + 1, max) {
                     if back == 0 {
@@ -121,7 +122,7 @@ pub fn run(boot_info: &boot::BootInfo) -> ! {
                 let text = if back == 0 { &draft } else { recall(&history, back, max).unwrap() };
                 len = replace_line(&mut line, pos, len, text);
                 pos = len;
-            },
+            }
             Key::Ctrl('c') => {
                 println!("{}^C", core::str::from_utf8(&line[pos..len]).unwrap());
                 len = 0;
@@ -129,7 +130,7 @@ pub fn run(boot_info: &boot::BootInfo) -> ! {
                 back = 0;
                 pending.clear();
                 max = show_prompt(&cwd);
-            },
+            }
             _ => {}
         }
     }
@@ -181,7 +182,7 @@ fn redraw(rest: &[u8], blanks: usize) {
 }
 
 pub struct Kernel {
-    pub printed: bool   // the line has printed something or cleared the screen
+    pub printed: bool,   // the line has printed something or cleared the screen
 }
 
 impl calc::Host for Kernel {
@@ -210,196 +211,369 @@ impl calc::Host for Kernel {
     fn cancelled(&mut self) -> bool { keyboard::take_ctrl_c() }
 }
 
+struct Shell<'a> {
+    history: &'a [String],
+    vars: &'a calc::Variables,
+    boot_info: &'a boot::BootInfo,
+    cwd: &'a mut String,
+}
+
+struct Command {
+    name: &'static str,
+    about: &'static str,
+    args: &'static [Arg],
+    run: fn(&Values, &mut Shell),
+}
+
+// Declares a command.
+macro_rules! command {
+    ($($field:ident: $value:expr),* $(,)?) => {
+        const _: () = {
+            #[used]
+            #[unsafe(link_section = ".commands")]
+            static COMMAND: Command = Command { $($field: $value),* };
+        };
+    };
+}
+
+// Returns an array of all commands declared by the `command!` macro.
+unsafe fn commands() -> &'static [Command] {
+    unsafe extern "Rust" {
+        static __commands_start: Command;
+        static __commands_end: Command;
+    }
+    let start = &raw const __commands_start;
+    let end = &raw const __commands_end;
+    let count = (end as usize - start as usize) / size_of::<Command>();
+    // SAFETY: The section holds nothing but Commands, back to back, and unchanging.
+    unsafe { core::slice::from_raw_parts(start, count) }
+}
+
+// Selftest-facing command checker.
+pub fn check_commands() -> Result<(), &'static str> {
+    let commands = commands();
+    if !commands.iter().any(|command| command.name == "help") {
+        return Err("there must be a 'help' command");
+    }
+    for (i, command) in commands.iter().enumerate() {
+        if commands[..i].iter().any(|earlier| earlier.name == command.name) {
+            return Err("two shell commands may not have the same name");
+        }
+    }
+    Ok(())
+}
+
+/* Basic shell commands using lambdas. */
+command! {
+    name: "clear",
+    about: "Clears the shell.",
+    args: &[],
+    run: |_, _| vga::clear_screen(),
+}
+command! {
+    name: "echo",
+    about: "Prints whatever text follows the command.",
+    args: &[
+        Arg::rest("text", "the text to print")
+    ],
+    run: |values, _| println!("{}", values.rest("text").join(" ")),
+}
+command! {
+    name: "ls",
+    about: "Lists files within a directory or the details of a single file.",
+    args: &[
+        Arg::positional("path", Kind::Text, "the directory or file").default("."),
+    ],
+    run: |values, shell| report("ls", fs::ls(shell.cwd, values.text("path"))),
+}
+command! {
+    name: "cat",
+    about: "Prints the contents of a file.",
+    args: &[
+        Arg::positional("file", Kind::Text, "the file to print"),
+    ],
+    run: |values, shell| report("cat", fs::cat(shell.cwd, values.text("file"))),
+}
+command! {
+    name: "cd",
+    about: "Changes the current working directory.",
+    args: &[
+        Arg::positional("dir", Kind::Text, "the directory to go to").default("/"),
+    ],
+    run: |values, shell| report("cd", fs::cd(shell.cwd, values.text("dir"))),
+}
+command! {
+    name: "pwd",
+    about: "Prints the current working directory.",
+    args: &[],
+    run: |_, shell| println!("{}", shell.cwd),
+}
+command! {
+    name: "cp",
+    about: "Copies a file to a new path or into a directory.",
+    args: &[
+        Arg::positional("from", Kind::Text, "the file to copy"),
+        Arg::positional("to", Kind::Text, "the new filepath or directory"),
+    ],
+    run: |values, shell| report("cp", fs::cp(shell.cwd, values.text("from"), values.text("to"))),
+}
+command! {
+    name: "mv",
+    about: "Moves a file or directory to a new path.",
+    args: &[
+        Arg::positional("from", Kind::Text, "the file or directory to copy"),
+        Arg::positional("to", Kind::Text, "the new filepath or directory"),
+    ],
+    run: |values, shell| report("mv", fs::mv(shell.cwd, values.text("from"), values.text("to"))),
+}
+command! {
+    name: "rm",
+    about: "Deletes a file or directory (using -r)",
+    args: &[
+        Arg::flag("recursive", "r", "delete a directory and all of its contents"),
+        Arg::positional("path", Kind::Text, "the file or directory to remove"),
+    ],
+    run: |values, shell| report("rm", fs::rm(shell.cwd, values.text("path"), values.flag("recursive"))),
+}
+command! {
+    name: "mkdir",
+    about: "Creates a new directory.",
+    args: &[
+        Arg::positional("dir", Kind::Text, "the new directory"),
+    ],
+    run: |values, shell| report("mkdir", fs::mkdir(shell.cwd, values.text("dir"))),
+}
+command! {
+    name: "rmdir",
+    about: "Removes an empty directory.",
+    args: &[
+        Arg::positional("dir", Kind::Text, "the empty directory to remove"),
+    ],
+    run: |values, shell| report("rmdir", fs::rmdir(shell.cwd, values.text("dir"))),
+}
+command! {
+    name: "selftest",
+    about: "Performs a self-test on the kernel's internal structure.",
+    args: &[],
+    run: |_, _| { selftest::run(); },
+}
+command! {
+    name: "lang",
+    about: "Lists what the Ribbit language features are.",
+    args: &[],
+    run: |_, _| { _language_breakdown() },
+}
+
 fn run_command(
     line: &str,
     history: &[String],
     vars: &mut calc::Variables,
     functions: &mut calc::Functions,
     boot_info: &boot::BootInfo,
-    cwd: &mut String
+    cwd: &mut String,
 ) {
-    let mut words = line.split_whitespace();
-    let Some(command) = words.next() else {
+    let Some(first) = line.split_whitespace().next() else {
         return;
     };
+    // If the first token of a line is a command, we run it.
+    if let Some(command) = commands().iter().find(|command| command.name == first) {
+        invoke(command, line, &mut Shell { history, vars, boot_info, cwd });
+        return;
+    }
+    // Otherwise, treat as code.
+    let mut kernel = Kernel { printed: false };
+    match calc::evaluate(line, vars, functions, &mut kernel) {
+        Ok(Some(value)) => println!("{}", value),
+        Ok(None) => {}
+        Err(failure) => match failure.at {
+            Some(at) => mark(line, at, &failure.error, kernel.printed, prompt(cwd).len()),
+            None => println!("Error: {}", failure.error),
+        }
+    }
+}
 
-    match command {
-        "help" => {
-            println!("help         show this list");
-            println!("clear        clear the screen");
-            println!("echo <text>  print <text>");
-            println!("uptime       time since the timer started");
-            println!("date         show the date and time");
-            println!("beep         play a tone: beep [hz] [ms], 440 Hz for 200 ms by default");
-            println!("play         play a tune: play C4 E4 G4:500 R C5 (125 ms a note)");
-            println!("history      list the commands typed so far");
-            println!("heap         show how much of the heap is used");
-            println!("mem          list the memory the BIOS reports");
-            println!("disk         show the disk's model and size");
-            println!("ls [path]    list a directory, or show a file's size and date");
-            println!("cat <file>   print a file");
-            println!("cd [dir]     change the current directory (/ if none is given)");
-            println!("pwd          print the current directory");
-            println!("cp <a> <b>   copy file a to b, or into b if it's a directory");
-            println!("mv <a> <b>   move a to b, or into b if it's a directory");
-            println!("rm [-r] <p>  delete a file, or with -r a directory and all it holds");
-            println!("mkdir <dir>  make a directory");
-            println!("rmdir <dir>  remove an empty directory");
-            println!("walk <addr>  show how the page tables map an address");
-            println!("selftest     check that the kernel's parts still work");
-            println!("vars         list the stored variables");
-            println!("lang         view a list of the current language features for Ribbit")
-        },
-        "clear" => vga::clear_screen(),
-        "echo" => {
-            let text = line.trim_start()["echo".len()..].trim();
-            println!("{}", text);
-        },
-        "uptime" => {
-            let ticks = timer::ticks();
-            println!("{}.{:02} seconds", ticks / timer::HZ, ticks % timer::HZ);
-        },
-        "date" => {
-            let now = rtc::now();
-            println!(
-                "{}-{:02}-{:02} {:02}:{:02}:{:02}",
-                now.year, now.month, now.day, now.hour, now.minute, now.second
-            );
-        },
-        "beep" => {
-            let hz = words.next().map_or(Some(440), |word| word.parse().ok());
-            let ms = words.next().map_or(Some(200), |word| word.parse().ok());
-            match (hz, ms) {
-                (Some(hz @ 20..=20_000), Some(ms @ 0..=10_000)) => speaker::beep(hz, ms),
-                _ => println!("beep values must be between 20-20,000 hz and ms: 0-10,000 ms"),
+// Checks the tokens in `line` against the arguments taken by `command`, then runs it.
+fn invoke(command: &Command, line: &str, shell: &mut Shell) {
+    let words = match split(line) {
+        Ok(words) => words,
+        Err(error) => {
+            println!("{}: {}", command.name, error);
+            return;
+        }
+    };
+    if words.iter().any(|word| word == "--help") {
+        print!("{}", explain(command.name, command.about, command.args));
+        return;
+    }
+    match parse(command.args, &words[1..]) {
+        Ok(values) => (command.run)(&values, shell),
+        Err(error) => {
+            println!("{}: {}", command.name, error);
+            println!("{}", usage(command.name, command.args));
+        }
+    }
+}
+
+command! {
+    name: "help",
+    about: "Lists available commands, or explains a single command in further detail.",
+    args: &[
+        Arg::positional("command", Kind::Text, "the command to further describe").default(""),
+    ],
+    run: help
+}
+// Lists all command names, or explains a single command, depending on invocation.
+fn help(values: &Values, _: &mut Shell) {
+    let name = values.text("command");
+    if name.is_empty() {
+        let mut names: Vec<&str> = commands().iter().map(|command| command.name).collect();
+        for i in 1..names.len() {
+            let mut j = i;
+            while j > 0 && names[j - 1] > names[j] {
+                names.swap(j - 1, j);
+                j -= 1;
             }
-        },
-        "play" => {
-            let tune = line.trim_start()["play".len()..].trim();
-            match notes::parse(tune) {
-                Ok(tune) => {
-                    for note in tune {
-                        if keyboard::take_ctrl_c() {
-                            println!("^C");
-                            break;
-                        }
-                        match note.hz {
-                            Some(hz) => speaker::beep(hz, note.ms),
-                            None => timer::sleep(note.ms),
-                        }
-                    }
-                },
-                Err(word) => println!("'{}' is not a valid notation", word),
+        }
+        for row in names.chunks(8) {
+            for listed in row {
+                print!("{:<10}", listed);
             }
-        },
-        "history" => {
-            for (i, entry) in history.iter().enumerate() {
-                println!("{:>3}  {}", i + 1, entry.replace('\n', "\n     "));
-            }
-        },
-        "heap" => {
-            let (in_use, reusable, allocations) = heap::stats();
-            println!(
-                "{} bytes in use by {} allocations, {} bytes free for reuse",
-                in_use, allocations, reusable
-            );
-            let (size, unit) = readable(heap::size() as u64);
-            println!("{} {} mapped at {:#X}", size, unit, heap::START);
-        },
-        "mem" => {
-            let mut usable = 0;
-            for region in boot_info.regions() {
-                let (size, unit) = readable(region.length);
-                println!("{:>#12X}  {:>3} {}  {}", region.base, size, unit, region.kind_name());
-                if region.kind == boot::USABLE {
-                    usable += region.length;
+            println!()
+        }
+        println!("Type 'help <command>' to see what a command does and how to use it.");
+        return;
+    }
+    match commands().iter().find(|command| command.name == name) {
+        Some(command) => print!("{}", explain(command.name, command.about, command.args)),
+        None => println!("help: there's no command called '{}'", name),
+    }
+}
+
+command! { name: "uptime", about: "Shows the time since the OS started.", args: &[], run: uptime }
+fn uptime(_: &Values, _: &mut Shell) {
+    let ticks = timer::ticks();
+    println!("{}.{:02} seconds", ticks / timer::HZ, ticks % timer::HZ);
+}
+
+command! { name: "date", about: "Shows the current date and time.", args: &[], run: date }
+fn date(_: &Values, _: &mut Shell) {
+    let now = rtc::now();
+    println!(
+        "{}-{:02}-{:02} {:02}:{:02}:{:02}",
+        now.year, now.month, now.day, now.hour, now.minute, now.second
+    );
+}
+
+command! {
+    name: "play",
+    about: "Plays a tune on the PC speaker",
+    args: &[
+        Arg::rest("notes", "notes A-1 thru C8, add ':ms' for length, R for a rest")
+    ],
+    run: play,
+}
+fn play(values: &Values, _: &mut Shell) {
+    let tune = values.rest("notes").join(" ");
+    match notes::parse(&tune) {
+        Ok(tune) => {
+            for note in tune {
+                if keyboard::take_ctrl_c() {
+                    println!("^C");
+                    break;
+                }
+                match note.hz {
+                    Some(hz) => speaker::beep(hz, note.ms),
+                    None => timer::sleep(note.ms),
                 }
             }
-            let (size, unit) = readable(usable);
-            println!("{} {} usable", size, unit);
-            let free = frames::free_count();
-            let (size, unit) = readable(free as u64 * frames::FRAME_SIZE);
-            println!("{} {} free ({} frames)", size, unit, free);
-        },
-        "disk" => match ata::identify() {
-            Some(disk) => {
-                let (size, unit) = readable(disk.sectors() * SECTOR_SIZE as u64);
-                println!("{}: {} sectors ({} {})", disk.model(), disk.sectors(), size, unit);
-            },
-            None => println!("no ATA disk available on the primary channel"),
-        },
-        "ls" => report("ls", fs::ls(cwd, words.next().unwrap_or("."))),
-        "cat" => match words.next() {
-            Some(path) => report("cat", fs::cat(cwd, path)),
-            None => println!("usage: cat <file>"),
-        },
-        "cd" => report("cd", fs::cd(cwd, words.next().unwrap_or("/"))),
-        "pwd" => println!("{}", cwd),
-        "cp" => match (words.next(), words.next()) {
-            (Some(from), Some(to)) => report("cp", fs::cp(cwd, from, to)),
-            _ => println!("usage: cp <file> <path>"),
         }
-        "mv" => match (words.next(), words.next()) {
-            (Some(from), Some(to)) => report("mv", fs::mv(cwd, from, to)),
-            _ => println!("usage: mv <path> <path>"),
-        },
-        "rm" => match (words.next(), words.next()) {
-            (Some("-r"), Some(path)) => report("rm", fs::rm(cwd, path, true)),
-            (Some(path), None) if path != "-r" => report("rm", fs::rm(cwd, path, false)),
-            _ => println!("usage: rm [-r] <path>"),
+        Err(word) => println!("'{}' is not a valid notation", word),
+    }
+}
+
+command! { name: "history", about: "Shows the shell history so far.", args: &[], run: history }
+fn history(_: &Values, shell: &mut Shell) {
+    for (i, entry) in shell.history.iter().enumerate() {
+        println!("{:>3}  {}", i + 1, entry.replace('\n', "\n     "));
+    }
+}
+
+command! { name: "heap", about: "Shows heap usage information", args: &[], run: heap }
+fn heap(_: &Values, _: &mut Shell) {
+    let (in_use, reusable, allocations) = heap::stats();
+    println!(
+        "{} bytes in use by {} allocations, {} bytes free for reuse",
+        in_use, allocations, reusable
+    );
+    let (size, unit) = readable(heap::size() as u64);
+    println!("{} {} mapped at {:#X}", size, unit, heap::START);
+}
+
+command! { name: "mem", about: "Lists the BIOS memory report.", args: &[], run: mem }
+fn mem(_: &Values, shell: &mut Shell) {
+    let mut usable = 0;
+    for region in shell.boot_info.regions() {
+        let (size, unit) = readable(region.length);
+        println!("{:>#12X}  {:>3} {}  {}", region.base, size, unit, region.kind_name());
+        if region.kind == boot::USABLE {
+            usable += region.length;
         }
-        "mkdir" => match words.next() {
-            Some(path) => report("mkdir", fs::mkdir(cwd, path)),
-            None => println!("usage: mkdir <dir>"),
+    }
+    let (size, unit) = readable(usable);
+    println!("{} {} usable", size, unit);
+    let free = frames::free_count();
+    let (size, unit) = readable(free as u64 * frames::FRAME_SIZE);
+    println!("{} {} free ({} frames)", size, unit, free);
+}
+
+command! { name: "disk", about: "Shows information on the model and size of the hard disk.", args: &[], run: disk }
+fn disk(_: &Values, _: &mut Shell) {
+    match ata::identify() {
+        Some(disk) => {
+            let (size, unit) = readable(disk.sectors() * SECTOR_SIZE as u64);
+            println!("{}: {} sectors ({} {})", disk.model(), disk.sectors(), size, unit);
         }
-        "rmdir" => match words.next() {
-            Some(path) => report("rmdir", fs::rmdir(cwd, path)),
-            None => println!("usage: rmdir <dir>"),
+        None => println!("no ATA disk available on the primary channel"),
+    }
+}
+
+command! {
+    name: "walk",
+    about: "Shows how the page tables map an address.",
+    args: &[
+        Arg::positional("address", Kind::Text, "the address to view, in hex"),
+    ],
+    run: walk,
+}
+fn walk(values: &Values, _: &mut Shell) {
+    let word = values.text("address");
+    let digits = word.strip_prefix("0x").unwrap_or(word);
+    let Ok(virt) = u64::from_str_radix(digits, 16) else {
+        println!("usage: walk <hex address>, e.g. 'walk 0xB8000'");
+        return;
+    };
+    for step in paging::walk(virt) {
+        print!("{:<4} [{:>3}] = {:>#10X}  ", step.table, step.index, step.entry);
+        match step.target {
+            paging::Target::Table(addr) => println!("table at {:#X}", addr),
+            paging::Target::Page(addr, size) => {
+                let (size, unit) = readable(size);
+                println!("{} {} page at {:#X}", size, unit, addr);
+            }
+            paging::Target::Missing => println!("not present"),
         }
-        "walk" => {
-            let word = words.next().unwrap_or("");
-            let digits = word.strip_prefix("0x").unwrap_or(word);
-            let Ok(virt) = u64::from_str_radix(digits, 16) else {
-                println!("usage: walk <hex address>, e.g. 'walk 0xB8000'");
-                return;
-            };
-            for step in paging::walk(virt) {
-                print!("{:<4} [{:>3}] = {:>#10X}  ", step.table, step.index, step.entry);
-                match step.target {
-                    paging::Target::Table(addr) => println!("table at {:#X}", addr),
-                    paging::Target::Page(addr, size) => {
-                        let (size, unit) = readable(size);
-                        println!("{} {} page at {:#X}", size, unit, addr);
-                    },
-                    paging::Target::Missing => println!("not present"),
-                }
-            }
-            match paging::translate(virt) {
-                Some(phys) => println!("{:#X} maps to {:#X}", virt, phys),
-                None => println!("{:#X} isn't mapped", virt),
-            }
-        },
-        "selftest" => {
-            selftest::run();
-        },
-        "vars" => {
-            for (name, variable) in vars.iter() {
-                let constant = if variable.constant { "const " } else { "" };
-                println!("{}{} {} = {}", constant, variable.value.type_name(), name, variable.value);
-            }
-        },
-        "lang" => _language_breakdown(),
-        _ => {
-            let mut kernel = Kernel { printed: false };
-            match calc::evaluate(line, vars, functions, &mut kernel) {
-                Ok(Some(value)) => println!("{}", value),
-                Ok(None) => {},
-                Err(failure) => match failure.at {
-                    Some(at) => mark(line, at, &failure.error, kernel.printed, prompt(cwd).len()),
-                    None => println!("Error: {}", failure.error),
-                }
-            }
-        },
+    }
+    match paging::translate(virt) {
+        Some(phys) => println!("{:#X} maps to {:#X}", virt, phys),
+        None => println!("{:#X} isn't mapped", virt),
+    }
+}
+
+command! { name: "vars", about: "Lists the stored variables in scope.", args: &[], run: vars }
+fn vars(_: &Values, shell: &mut Shell) {
+    for (name, variable) in shell.vars.iter() {
+        let constant = if variable.constant { "const " } else { "" };
+        println!("{}{} {} = {}", constant, variable.value.type_name(), name, variable.value);
     }
 }
 
@@ -450,12 +624,12 @@ fn report(command: &str, result: Result<(), &str>) {
 
 // Displays a mistake found during processing.
 fn mark(code: &str, at: usize, error: &calc::Error, printed: bool, prompt: usize) {
-    let start = code [..at].rfind('\n').map_or(0, |i| i + 1);
+    let start = code[..at].rfind('\n').map_or(0, |i| i + 1);
     let end = code[at..].find('\n').map_or(code.len(), |i| at + i);
     let width = (at - start + 3).min(MAX_LINE + 2);
     if end == code.len() && !printed {
         let indent = if start == 0 { prompt } else { 2 };
-        println!("{:>width$}", "^", width = (at - start + indent + 1).min(MAX_LINE+ 2));
+        println!("{:>width$}", "^", width = (at - start + indent + 1).min(MAX_LINE + 2));
         println!("Error: {}", error);
     } else {
         println!("  {}", &code[start..end]);

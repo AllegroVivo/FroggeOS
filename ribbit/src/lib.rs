@@ -4,4 +4,5 @@
 extern crate alloc;
 
 pub mod calc;
+pub mod command;
 pub mod notes;
