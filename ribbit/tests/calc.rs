@@ -1054,3 +1054,40 @@ fn comments() {
     assert!(is_complete("// {"));
     assert!(is_complete("{ // }\n}"));
 }
+
+#[test]
+fn conditional() {
+    check(&[
+        ("Int64 x = 7;", "7"),
+        ("x > 5 ? 1 : 2;", "1"),
+        ("x < 5 ? 1 : 2;", "2"),
+        // It binds loosest of all, so each part can be a whole expression...
+        ("x > 5 ? x * 2 : x + 1;", "14"),
+        ("x == 7 || false ? \"yes\" : \"no\";", "yes"),
+        // ...and it groups from the right, so a chain reads like else-ifs.
+        ("x < 5 ? \"small\" : x < 10 ? \"medium\" : \"large\";", "medium"),
+        ("true ? false ? 1 : 2 : 3;", "2"),
+        // Only the branch that's chosen runs.
+        ("true ? 1 : 1 / 0;", "1"),
+        ("false ? 1 / 0 : 2;", "2"),
+        // It goes anywhere an expression can.
+        ("Int64 Abs(Int64 n) { return n < 0 ? -n : n; }; Abs(-5);", "5"),
+        ("Int64 y = x > 0 ? 1 : 0;", "1"),
+        ("Console.WriteLine(x % 2 == 0 ? \"even\" : \"odd\");", "odd\n"),
+        // In a {hole}, brackets keep its : from starting a format, as in C#,
+        // and a : inside a Char isn't a format either.
+        ("$\"{(x > 5 ? 1 : 2)}\";", "1"),
+        ("$\"{(x > 5 ? 255 : 0):X}\";", "FF"),
+        ("$\"{x > 5 ? 1 : 2}\";", "Error: a ?: in a {hole} must have brackets around it"),
+        ("Char c = ':';", ":"),
+        ("$\"{c == ':'}\";", "True"),
+        ("$\"{(c == ':' ? 1 : 2)}\";", "1"),
+        // Mistakes.
+        ("1 ? 2 : 3;", "Error: '?:' needs Boolean, not Int64"),
+        ("x > 5 ? 1;", "Error: expected ':'"),
+        ("x > 5 ? 1 : ;", "Error: expected a number, variable, or '('"),
+    ]);
+    // A mistake points at the ?, or just after the token a missing : follows.
+    assert_eq!(before_mistake("1 ? 2 : 3;"), Some("1 "));
+    assert_eq!(before_mistake("true ? 1;"), Some("true ? 1"));
+}

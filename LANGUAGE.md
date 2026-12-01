@@ -138,7 +138,7 @@ All keywords are lowercase and fully reserved. C# treats `var`, `yield`, `async`
 - **Numbers:** `42`, `0x2A` and `3.14`
 - **Characters:** `'A'`, `'\n'`, `'\x41'`
 - **Strings:** `"..."`, with the escapes `\n \t \\ \" \' \0 \xNN`
-- **Interpolated strings:** `$"x = {x}, hex {x:X8}"`. Each `{...}` is ordinary code and is checked like any other expression. As in C#, `{{` and `}}` stand for `{` and `}`. After a `:`, `X` or `x` prints hex in upper or lower case, padded with zeros to the width that follows: `{255:X4}` is `00FF`. For now, unlike C#, a `{...}` can't hold a `"`.
+- **Interpolated strings:** `$"x = {x}, hex {x:X8}"`. Each `{...}` is ordinary code and is checked like any other expression. As in C#, `{{` and `}}` stand for `{` and `}`. After a `:`, `X` or `x` prints hex in upper or lower case, padded with zeros to the width that follows: `{255:X4}` is `00FF`. For now, unlike C#, a `{...}` can't hold a `"`. A `?:` inside one needs brackets, as in C#: `{(c ? a : b):X}`, since its `:` would otherwise start the format.
 - **Comments:** `//` to the end of the line, and `/* ... */`, which can span lines. As in C#, they don't nest: the first `*/` ends one.
 - **Whitespace:** spaces, tabs and newlines only separate tokens. FroggeOS text uses LF line endings, but a stray `\r` is skipped too.
 
@@ -184,6 +184,8 @@ c ? a : b
 ```
 
 C's precedence has a trap: `x & 1 == 0` means `x & (1 == 0)`. Strict Booleans turn that into a type error, so C#'s order is safe to use. ☆ C#'s null shortcuts `??` and `?.` can come later.
+
+`c ? a : b` gives `a` when the Boolean `c` is true and `b` when it's false, and runs only the one it picks. It groups from the right, so `a ? b : c ? d : e` means `a ? b : (c ? d : e)`. `a` and `b` must have the same type.
 
 ## 8. Functions, delegates, lambdas and yield
 

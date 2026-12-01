@@ -3,7 +3,6 @@
 use alloc::vec::Vec;
 use core::iter::Peekable;
 use core::str::CharIndices;
-use crate::calc::token::Token::{LeftBracket, RightBracket};
 use super::error::Error;
 use super::value::Type;
 
@@ -65,6 +64,8 @@ pub(super) enum Token<'a> {
     Char(&'a str),      // 'R'
     LeftBracket,        // [
     RightBracket,       // ]
+    Question,           // ?
+    Colon,              // :
 }
 
 // Finds and returns the position of the " that ends a string.
@@ -124,8 +125,10 @@ pub(super) fn tokenize<'a>(
             '}' => Token::RightBrace,
             ',' => Token::Comma,
             '.' => Token::Dot,
-            '[' => LeftBracket,
-            ']' => RightBracket,
+            '[' => Token::LeftBracket,
+            ']' => Token::RightBracket,
+            '?' => Token::Question,
+            ':' => Token::Colon,
             '"' => {
                 let end = closing_quote(&mut chars, '"').map_err(|error| (error, start))?;
                 Token::Str(&text[start + 1..end])

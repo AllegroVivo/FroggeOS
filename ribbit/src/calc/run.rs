@@ -106,6 +106,10 @@ fn eval_node<'a>(expr: &Expr<'a>, vars: &mut Env<'a, '_>) -> Result<Value, Error
         Expr::Or(_, left, right) => Ok(Value::Boolean(
             eval(left, vars)?.boolean("'||'")? || eval(right, vars)?.boolean("'||'")?,
         )),
+        Expr::Conditional(_, condition, yes, no) => {
+            let chosen = if eval(condition, vars)?.boolean("'?:'")? { yes } else { no };
+            eval(chosen, vars)                
+        },
         Expr::Binary(_, op, left, right) => {
             let a = eval(left, vars)?;
             let b = eval(right, vars)?;

@@ -19,6 +19,7 @@ pub(super) enum Expr<'a> {
     Hex(usize, Box<Expr<'a>>, bool, u8),                // 0xXX
     Index(usize, Box<Expr<'a>>, Box<Expr<'a>>),         // x[i]
     Member(usize, Box<Expr<'a>>, &'a str),              // x.Length
+    Conditional(usize, Box<Expr<'a>>, Box<Expr<'a>>, Box<Expr<'a>>),    // c ? a : b
 }
 
 impl Expr<'_> {
@@ -27,7 +28,8 @@ impl Expr<'_> {
             Expr::Literal(_) => None,
             Expr::Variable(at, ..) | Expr::Negate(at, ..) | Expr::Not(at, ..) | Expr::BitNot(at, ..)
             | Expr::Binary(at, ..) | Expr::And(at, ..) | Expr::Or(at, ..) | Expr::Call(at, ..)
-            | Expr::BuiltIn(at, ..) | Expr::Hex(at, ..) | Expr::Index(at, ..) | Expr::Member(at, ..) => Some(*at),
+            | Expr::BuiltIn(at, ..) | Expr::Hex(at, ..) | Expr::Index(at, ..) | Expr::Member(at, ..) 
+            | Expr::Conditional(at, ..) => Some(*at),
         }
     }
 }

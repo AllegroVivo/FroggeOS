@@ -647,7 +647,7 @@ fn readable(bytes: u64) -> (u64, &'static str) {
 fn _language_breakdown() {
     println!("-----------------------------------------------");
     println!("The following operators are available:");
-    println!("math: + - * / %   compare: == != < <= > >=   logic: && || !");
+    println!("math: + - * / %   compare: == != < <= > >=   logic: && || !   c ? a : b");
     println!("bits: & | ^ ~ << >>   assign: = += -= *= /= %= &= |= ^= <<= >>= ++ --");
     println!("-----------------------------------------------");
     println!("The following types are available:");

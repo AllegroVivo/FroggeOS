@@ -128,13 +128,37 @@ fn interpolation<'a>(raw: &'a str, at: usize, stack_start: usize) -> Result<Expr
     Ok(joined)
 }
 
+// Splits a {hole} into its code and its format.
+#[allow(clippy::needless_lifetimes)]
+fn split_format<'a>(inside: &'a str) -> Result<(&'a str, Option<&'a str>), Error<'a>> {
+    let mut depth = 0;
+    let mut quoted = false;
+    let mut question = false;
+    let mut chars = inside.char_indices();
+    while let Some((i, c)) = chars.next() {
+        match c {
+            '\\' if quoted => {
+                chars.next();
+            },
+            '\'' => quoted = !quoted,
+            _ if quoted => {},
+            '(' | '[' => depth += 1,
+            ')' | ']' => depth -= 1,
+            '?' if depth == 0 => question = true,
+            ':' if depth == 0 && question => {
+                return Err(Error::Syntax("a ?: in a {hole} must have brackets around it"));
+            },
+            ':' if depth == 0 => return Ok((&inside[..i], Some(&inside[i + 1..]))),
+            _ => {},
+        }
+    }
+    Ok((inside, None))
+}
+
 // A single interpolate {hole} in a string.
 #[allow(clippy::needless_lifetimes)]
 fn hole<'a>(inside: &'a str, at: usize, stack_start: usize) -> Result<Expr<'a>, Error<'a>> {
-    let (code, format) = match inside.split_once(':') {
-        Some((code, format)) => (code, Some(format)),
-        None => (inside, None),
-    };
+    let (code, format) = split_format(inside)?;
     let (tokens, spans) = tokenize(code).map_err(|(error, _)| error)?;
     let spans = spans.into_iter().map(|(start, end)| (start + at, end + at)).collect();
     let mut parser = Parser::new(tokens, spans, stack_start);
@@ -465,7 +489,20 @@ impl<'a> Parser<'a> {
                 Infix::Or => Expr::Or(at, left_side, right),
             };
         }
+        if min == 1 && self.peek() == Some(Token::Question) {
+            return self.conditional(left);
+        }
         Ok(left)
+    }
+
+    #[inline(never)]
+    fn conditional(&mut self, condition: Expr<'a>) -> Result<Expr<'a>, Error<'a>> {
+        let at  = self.here();
+        self.pos += 1;
+        let yes = self.expression()?;
+        self.expect(Token::Colon, "expected ':'")?;
+        let no = self.expression()?;
+        Ok(Expr::Conditional(at, Box::new(condition), Box::new(yes), Box::new(no)))
     }
 
     fn unary(&mut self) -> Result<Expr<'a>, Error<'a>> {
