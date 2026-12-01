@@ -237,7 +237,8 @@ macro_rules! command {
 }
 
 // Returns an array of all commands declared by the `command!` macro.
-unsafe fn commands() -> &'static [Command] {
+// noinspection RsUnsafeError
+fn commands() -> &'static [Command] {
     unsafe extern "Rust" {
         static __commands_start: Command;
         static __commands_end: Command;
