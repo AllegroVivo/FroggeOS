@@ -667,6 +667,7 @@ fn _language_breakdown() {
     println!("Built-ins: Console.WriteLine(x), Write(x), Clear(); Timer.Uptime() in ms");
     println!("Functions: Int64 Sq(Int64 n) {{ return n * n; }}, then Sq(5);");
     println!("Multi-line: an open {{ continues on '. ' lines, and a blank line runs it");
+    println!("Comments: // runs to the end of the line, /* ... */ can span lines");
 }
 
 // Prints the error a command ended with if it had one.

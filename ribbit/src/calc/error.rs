@@ -8,6 +8,7 @@ use super::value::Value;
 pub enum Error<'a> {
     BadChar(char),                  // a character that isn't part of any token
     Syntax(&'static str),           // the tokens don't form an expression
+    OpenComment,                    // an open block comment (/*) with no closing token (*/)
     DivideByZero,
     Overflow,                       // a number or result is too big for an i64
     UnknownName(&'a str),           // a name with no value stored under it
@@ -38,6 +39,7 @@ impl fmt::Display for Error<'_> {
         match self {
             Error::BadChar(c) => write!(f, "unexpected character '{}'", c),
             Error::Syntax(message) => write!(f, "{}", message),
+            Error::OpenComment => write!(f, "missing a closing */"),
             Error::DivideByZero => write!(f, "division by zero"),
             Error::Overflow => write!(f, "number too big"),
             Error::UnknownName(name) => write!(f, "'{}' is not a command or variable", name),

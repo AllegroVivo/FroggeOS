@@ -57,7 +57,7 @@ x is 2A
 
 - **The first word decides.** If it's a registered command, the line is a command: plain words plus `-f`/`--flag` options. They're checked against the arguments the command declares, like Python's argparse, and there's no `;`. Double quotes make one argument out of several words (`echo "two  spaces"`), and `\"` inside them is a quote. An option's value follows a space or an `=`: `--ms 200` or `--ms=200`. `help cp` and `cp --help` print usage text generated from those declarations, and a plain `help` lists every command's name.
 - **Anything else is code,** and it needs its `;`. Declarations, `using`, functions and classes typed at the prompt last for the whole session. If the last statement is an expression, its value is printed.
-- **A block can span lines.** While a `{` is still open, the prompt shows `. ` and keeps reading. A new line only separates tokens, so `;` still goes between statements. To give up on a block, press Enter on a blank `. ` line: it runs what's there, which reports the missing `}`.
+- **A block can span lines.** While a `{` or a `/*` comment is still open, the prompt shows `. ` and keeps reading. A new line only separates tokens, so `;` still goes between statements. To give up, press Enter on a blank `. ` line: it runs what's there, which reports the missing `}` or `*/`.
 - **A mistake is pointed at.** A `^` goes under the spot, either on the line just typed or on a copy of an earlier line of the block, whose number the message gives. A missing token is pointed at just after the token before it, as in C#. A mistake found while running points at the operator, name, `[` or call that went wrong, or at the start of its statement when the whole statement is at fault (such as assigning to a `const`). One inside a function points at the call on the line that was typed. If the line printed something first, the line is shown again above the `^`.
 - **Commands are lowercase.** You can't declare a variable or function with a command's name.
 - **Code can't use a command's output.** Code calls the matching function instead (`Timer.Uptime()`). A command and its function can share one Rust implementation.
@@ -139,7 +139,7 @@ All keywords are lowercase and fully reserved. C# treats `var`, `yield`, `async`
 - **Characters:** `'A'`, `'\n'`, `'\x41'`
 - **Strings:** `"..."`, with the escapes `\n \t \\ \" \' \0 \xNN`
 - **Interpolated strings:** `$"x = {x}, hex {x:X8}"`. Each `{...}` is ordinary code and is checked like any other expression. As in C#, `{{` and `}}` stand for `{` and `}`. After a `:`, `X` or `x` prints hex in upper or lower case, padded with zeros to the width that follows: `{255:X4}` is `00FF`. For now, unlike C#, a `{...}` can't hold a `"`.
-- **Comments:** `//` to the end of the line, and `/* ... */`
+- **Comments:** `//` to the end of the line, and `/* ... */`, which can span lines. As in C#, they don't nest: the first `*/` ends one.
 - **Whitespace:** spaces, tabs and newlines only separate tokens. FroggeOS text uses LF line endings, but a stray `\r` is skipped too.
 
 ## 6. Statements

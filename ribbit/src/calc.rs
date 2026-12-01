@@ -102,8 +102,10 @@ pub fn evaluate<'a>(
 }
 
 pub fn is_complete(text: &str) -> bool {
-    let Ok((tokens, _)) = tokenize(text) else {
-        return true;
+    let tokens = match tokenize(text) {
+        Ok((tokens, _)) => tokens,
+        Err((Error::OpenComment, _)) => return false,
+        Err(_) => return true,
     };
     let open: i32 = tokens
         .iter()

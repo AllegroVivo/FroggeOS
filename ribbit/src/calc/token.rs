@@ -90,6 +90,21 @@ pub(super) fn tokenize<'a>(
     while let Some((start, c)) = chars.next() {
         let token = match c {
             ' ' | '\t' | '\r' | '\n' => continue,
+            '/' if chars.next_if(|&(_, d)| d == '/').is_some() => {
+                while chars.next_if(|&(_, d)| d != '\n').is_some() {}
+                continue;
+            },
+            '/' if chars.next_if(|&(_, d)| d == '*').is_some() => {
+                let mut star = false;
+                loop {
+                    match chars.next() {
+                        Some((_, '/')) if star => break,
+                        Some((_, d)) => star = d == '*',
+                        None => return Err((Error::OpenComment, start)),
+                    }
+                }
+                continue;
+            },
             '+' if chars.next_if(|&(_, d)| d == '+').is_some() => Token::PlusPlus,
             '-' if chars.next_if(|&(_, d)| d == '-').is_some() => Token::MinusMinus,
             '+' if chars.next_if(|&(_, d)| d == '=').is_some() => Token::Compound(Op::Add),

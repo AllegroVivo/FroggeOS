@@ -1019,3 +1019,38 @@ fn carriage_returns_only_separate_tokens() {
         ("1 +\r2;", "3"),
     ]);
 }
+
+#[test]
+fn comments() {
+    check(&[
+        // A // comment runs to the end of the line...
+        ("6 * 7; // the answer", "42"),
+        ("// only a comment", ""),
+        ("Int64 x = 5; // five\nx + 1;", "6"),
+        // ...and a /* */ comment can go anywhere a space can, lines and all.
+        ("6 /* times */ * 7;", "42"),
+        ("/* one\ntwo */ 3;", "3"),
+        ("1 /**/ + /***/ 2;", "3"),
+        ("/* 2 * 3 / 4 */ 5;", "5"),
+        ("/* a // inside */ 4;", "4"),
+        // Comments don't nest, as in C#: the first */ ends one.
+        ("/* /* */ 5;", "5"),
+        ("/* /* */ */ 5;", "Error: expected a number, variable, or '('"),
+        // Inside a string or a Char, they're just text.
+        ("\"// not a comment\";", "// not a comment"),
+        ("\"/* nor this */\";", "/* nor this */"),
+        ("'/';", "/"),
+        // Division and /= still work.
+        ("Int64 y = 84 / 2; y /= 3; y;", "14"),
+        // A /* that never closes is a mistake, pointed at the /*.
+        ("1 + /* oops", "Error: missing a closing */"),
+    ]);
+    assert_eq!(before_mistake("1 + /* oops"), Some("1 + "));
+    // At the prompt, an open /* keeps reading lines, like an open {, and
+    // braces inside comments don't count.
+    assert!(!is_complete("/* a comment"));
+    assert!(!is_complete("Int64 F() { /* } */"));
+    assert!(is_complete("/* a comment */"));
+    assert!(is_complete("// {"));
+    assert!(is_complete("{ // }\n}"));
+}
