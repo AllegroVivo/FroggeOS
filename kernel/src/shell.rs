@@ -4,7 +4,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::arch::asm;
-use ribbit::{calc, notes};
+use ribbit::{calc, complete, notes};
 use ribbit::command::{Arg, Kind, Values, explain, parse, split, usage};
 use storage::{BlockDevice, SECTOR_SIZE};
 use crate::{ata, boot, frames, fs, heap, keyboard, paging, rtc, selftest, speaker, timer, vga};
@@ -24,13 +24,18 @@ pub fn run(boot_info: &boot::BootInfo) -> ! {
     let mut history: Vec<String> = Vec::new();
     let mut back = 0;
     let mut draft = String::new();
+    let mut cycle: Option<Cycle> = None;
     let mut vars = calc::Variables::new();
     let mut functions = calc::Functions::new();
     let mut cwd = String::from("/");
     let mut max = show_prompt(&cwd);
 
     loop {
-        match wait_for_key() {
+        let key = wait_for_key();
+        if !matches!(key, Key::Tab | Key::ShiftTab) {
+            cycle = None;
+        }
+        match key {
             Key::Char('\n') => {
                 let text = core::str::from_utf8(&line[..len]).unwrap();
                 if text.trim().is_empty() && !pending.is_empty() {
@@ -60,7 +65,7 @@ pub fn run(boot_info: &boot::BootInfo) -> ! {
                     pending.clear();
                 }
                 max = show_prompt(&cwd);
-            }
+            },
             Key::Char('\x08') => {
                 if pos > 0 {
                     line.copy_within(pos..len, pos - 1);
@@ -69,7 +74,7 @@ pub fn run(boot_info: &boot::BootInfo) -> ! {
                     vga::cursor_left(1);
                     redraw(&line[pos..len], 1);
                 }
-            }
+            },
             Key::Char(c) => {
                 if len < max {
                     line.copy_within(pos..len, pos + 1);
@@ -79,34 +84,34 @@ pub fn run(boot_info: &boot::BootInfo) -> ! {
                     print!("{}", c);
                     redraw(&line[pos..len], 0);
                 }
-            }
+            },
             Key::Delete => {
                 if pos < len {
                     line.copy_within(pos + 1..len, pos);
                     len -= 1;
                     redraw(&line[pos..len], 1);
                 }
-            }
+            },
             Key::Left => {
                 if pos > 0 {
                     pos -= 1;
                     vga::cursor_left(1);
                 }
-            }
+            },
             Key::Right => {
                 if pos < len {
                     print!("{}", line[pos] as char);
                     pos += 1;
                 }
-            }
+            },
             Key::Home => {
                 vga::cursor_left(pos);
                 pos = 0;
-            }
+            },
             Key::End => {
                 print!("{}", core::str::from_utf8(&line[pos..len]).unwrap());
                 pos = len;
-            }
+            },
             Key::Up => {
                 if let Some(entry) = recall(&history, back + 1, max) {
                     if back == 0 {
@@ -116,13 +121,33 @@ pub fn run(boot_info: &boot::BootInfo) -> ! {
                     len = replace_line(&mut line, pos, len, entry);
                     pos = len;
                 }
-            }
+            },
             Key::Down if back > 0 => {
                 back -= 1;
                 let text = if back == 0 { &draft } else { recall(&history, back, max).unwrap() };
                 len = replace_line(&mut line, pos, len, text);
                 pos = len;
-            }
+            },
+            Key::Tab | Key::ShiftTab if pending.is_empty() => {
+                if cycle.is_none() {
+                    cycle = completions(core::str::from_utf8(&line[..pos]).unwrap(), &cwd);
+                }
+                if let Some(current) = &mut cycle {
+                    let at = complete::next(current.at, current.matches.len(), matches!(key, Key::ShiftTab));
+                    current.at = Some(at);
+                    let name = current.matches[at].as_str();
+                    let total = len - (pos - current.start) + name.len();
+                    if total <= max {
+                        line.copy_within(pos..len, current.start + name.len());
+                        line[current.start..current.start + name.len()].copy_from_slice(name.as_bytes());
+                        vga::cursor_left(pos - current.start);
+                        print!("{}", name);
+                        pos = current.start + name.len();
+                        redraw(&line[pos..total], len.saturating_sub(total));
+                        len = total;
+                    }
+                }
+            },
             Key::Ctrl('c') => {
                 println!("{}^C", core::str::from_utf8(&line[pos..len]).unwrap());
                 len = 0;
@@ -130,7 +155,7 @@ pub fn run(boot_info: &boot::BootInfo) -> ! {
                 back = 0;
                 pending.clear();
                 max = show_prompt(&cwd);
-            }
+            },
             _ => {}
         }
     }
@@ -147,6 +172,40 @@ fn wait_for_key() -> Key {
 
 fn recall(history: &[String], back: usize, max: usize) -> Option<&String> {
     history.iter().rev().filter(|entry| !entry.contains('\n') && entry.len() <= max).nth(back - 1)
+}
+
+// Tab-cycling behavior.
+struct Cycle {
+    start: usize,           // where the token starts in the line
+    matches: Vec<String>,   // each name in full, sorted
+    at: Option<usize>,      // the location in the line once Tab has created one
+}
+
+// Possible completions for the word ending at `before`.
+#[inline(never)]
+fn completions(before: &str, cwd: &str) -> Option<Cycle> {
+    let start = before.rfind(' ').map_or(0, |space| space + 1);
+    let word = &before[start..];
+    let mut matches = Vec::new();
+    match before[..start].split_whitespace().next() {
+        None | Some("help") => {
+            for name in complete::matches(word, commands().iter().map(|command| command.name)) {
+                matches.push(String::from(name));
+            }
+        },
+        Some(first) if commands().iter().any(|command| command.name == first) => {
+            let folder = &word[..word.rfind('/').map_or(0, |slash| slash + 1)];
+            let names = fs::names(cwd, folder).ok()?;
+            for name in complete::matches(&word[folder.len()..], names.iter().map(String::as_str)) {
+                matches.push(format!("{}{}", folder, name));
+            }
+        },
+        Some(_) => return None,
+    }
+    if matches.is_empty() {
+        return None;
+    }
+    Some(Cycle { start, matches, at: None })
 }
 
 fn prompt(cwd: &str) -> String {
@@ -428,13 +487,7 @@ fn help(values: &Values, _: &mut Shell) {
     let name = values.text("command");
     if name.is_empty() {
         let mut names: Vec<&str> = commands().iter().map(|command| command.name).collect();
-        for i in 1..names.len() {
-            let mut j = i;
-            while j > 0 && names[j - 1] > names[j] {
-                names.swap(j - 1, j);
-                j -= 1;
-            }
-        }
+        complete::sort(&mut names);
         for row in names.chunks(8) {
             for listed in row {
                 print!("{:<10}", listed);

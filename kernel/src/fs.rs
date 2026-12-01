@@ -2,6 +2,7 @@
 
 use alloc::string::String;
 use alloc::vec;
+use alloc::vec::Vec;
 use storage::Partition;
 use storage::lilypad::{Entry, LilyPad, Mode, Time, join};
 use crate::ata::{self, Ata};
@@ -52,6 +53,21 @@ pub fn ls(cwd: &str, path: &str) -> Result<(), &'static str> {
         println!("{:<14}{:>8}  {}-{:02}-{:02} {:02}:{:02}", name, entry.size, time.year, time.month, time.day, time.hour, time.minute);
     }
     Ok(())
+}
+
+// The names in the directory at `path`.
+pub fn names(cwd: &str, path: &str) -> Result<Vec<String>, &'static str> {
+    let entries = with_lilypad(|lilypad| {
+        let entry = lilypad.find(&join(cwd, path))?;
+        lilypad.list(&entry)
+    })?;
+    Ok(entries.iter().map(|entry| {
+        let mut name = String::from(entry.name());
+        if entry.is_directory() {
+            name.push('/');
+        }
+        name
+    }).collect())
 }
 
 // Prints the file at `path`

@@ -65,6 +65,8 @@ pub enum Key {
     Delete,
     PageUp,
     PageDown,
+    Tab,
+    ShiftTab,
 }
 
 // Read in the next key press, or None.
@@ -123,6 +125,8 @@ fn translate(scancode: u8) -> Option<Key> {
             CAPS_LOCK.fetch_xor(true, Ordering::Relaxed);
             None
         },
+        0x0F if SHIFT_DOWN.load(Ordering::Relaxed) => Some(Key::ShiftTab),
+        0x0F => Some(Key::Tab),
         0x00..=0x39 => {
             let table = if SHIFT_DOWN.load(Ordering::Relaxed) { SHIFTED } else { NORMAL };
             match table[scancode as usize] {
