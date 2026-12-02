@@ -366,7 +366,7 @@ impl<'a> Parser<'a> {
                 let (at, op_at) = (self.here(), self.spans[self.pos + 1].0);
                 self.pos += 2;
                 let op = if token == Token::PlusPlus { Op::Add } else { Op::Subtract };
-                Ok(shorthand(at, name, op_at, op, Expr::Literal(Value::Int64(1))))
+                Ok(shorthand(at, name, op_at, op, Expr::Literal(Value::Literal(1))))
             },
             _ => Ok(Stmt::Expr(self.expression()?))
         }
@@ -562,7 +562,7 @@ impl<'a> Parser<'a> {
     fn primary(&mut self) -> Result<Expr<'a>, Error<'a>> {
         let at = self.here();
         match self.next() {
-            Some(Token::Number(n)) => Ok(Expr::Literal(Value::Int64(n))),
+            Some(Token::Number(n)) => Ok(Expr::Literal(Value::Literal(n))),
             Some(Token::True) => Ok(Expr::Literal(Value::Boolean(true))),
             Some(Token::False) => Ok(Expr::Literal(Value::Boolean(false))),
             Some(Token::Char(raw)) => character(raw),
@@ -586,6 +586,10 @@ impl<'a> Parser<'a> {
             },
             Some(Token::Name(name)) => Ok(Expr::Variable(at, name)),
             Some(Token::LeftParen) => {
+                if let Some(Token::Type(ty)) = self.peek() && self.peek_at(1) == Some(Token::RightParen) {
+                    self.pos += 2;
+                    return Ok(Expr::Cast(at, ty, Box::new(self.unary()?)));
+                }
                 let inside = self.expression()?;
                 self.expect(Token::RightParen, "expected ')'")?;
                 Ok(inside)

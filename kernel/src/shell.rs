@@ -645,29 +645,18 @@ fn readable(bytes: u64) -> (u64, &'static str) {
 }
 
 fn _language_breakdown() {
-    println!("-----------------------------------------------");
-    println!("The following operators are available:");
+    println!("--- Operators ---------------------------------");
     println!("math: + - * / %   compare: == != < <= > >=   logic: && || !   c ? a : b");
     println!("bits: & | ^ ~ << >>   assign: = += -= *= /= %= &= |= ^= <<= >>= ++ --");
-    println!("-----------------------------------------------");
-    println!("The following types are available:");
-    println!("Int64 (42, 0x2A), Boolean (true), Char ('A'), String (\"hi\"), Void (functions)");
-    println!("-----------------------------------------------");
-    println!("The following language keywords are available:");
+    println!("--- Types -------------------------------------");
+    println!("numbers: Byte SByte Int16 UInt16 Int32 UInt32 Int64 UInt64 (42, 0x2A)");
+    println!("others: Boolean (true), Char ('A'), String (\"hi\"), Void (functions)");
+    println!("--- Keywords ----------------------------------");
     println!("if, else, while, do, for, break, continue, return, assert,");
     println!("var, const, true, false");
-    println!("-----------------------------------------------");
-    println!("The following language features are available:");
-    println!("Statements: each ends with ';', except after a block's '}}'");
-    println!("Variables: Int64 x = 5; var y = x + 1; const Int64 N = 3; then x = 6;");
-    println!("Loops: do {{ x++; }} while (x < 9); runs its body before the first check");
-    println!("Checks: assert x > 0, \"x must be positive\"; (the message is optional)");
-    println!("Strings: \"Hi, \" + name, s[0], s.Length, escapes \\n \\t \\\\ \\\" \\' \\0 \\x41");
-    println!("Interpolation: $\"x = {{x}}, hex {{x:X8}}\"");
-    println!("Built-ins: Console.WriteLine(x), Write(x), Clear(); Timer.Uptime() in ms");
-    println!("Functions: Int64 Sq(Int64 n) {{ return n * n; }}, then Sq(5);");
-    println!("Multi-line: an open {{ continues on '. ' lines, and a blank line runs it");
-    println!("Comments: // runs to the end of the line, /* ... */ can span lines");
+    println!("--- Features ----------------------------------");
+    println!("Statements, Variables, Numbers, Loops, Asserts, Strings & Interpolation,");
+    println!("Built-ins, Functions, Multi-line shell, Comments");
 }
 
 // Prints the error a command ended with if it had one.

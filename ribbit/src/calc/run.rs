@@ -9,7 +9,7 @@ use super::error::Error;
 use super::token::Op;
 use super::tree::{BuiltIn, Expr, Stmt};
 use super::value::{Type, Value, Variable, Variables};
-use super::{Functions, Host, MAX_STACK, stack_address};
+use super::{Function, Functions, Host, MAX_STACK, stack_address};
 
 // Variables seen by the currently executing code.
 pub(super) struct Env<'a, 'v> {
@@ -66,12 +66,15 @@ impl<'a> Env<'a, '_> {
     }
 }
 
-// Number `n` in hex, displayed in `width` digits.
+// Number `value` in hex, displayed in `width` digits.
 #[inline(never)]
-fn hex(n: i64, upper: bool, width: u8) -> Value {
+fn hex<'a>(value: Value, upper: bool, width: u8) -> Result<Value, Error<'a>> {
+    let n = value.number("hex")?;
+    let (min, max) = value.type_of().range().unwrap_or_default();
+    let bits = (n & (max - min)) as u64;
     let w = width as usize;
-    let text = if upper { format!("{:0w$X}", n, w = w) } else { format!("{:0w$x}", n, w = w) };
-    Value::String(Rc::new(text))
+    let text = if upper { format!("{:0w$X}", bits, w = w) } else { format!("{:0w$x}", bits, w = w) };
+    Ok(Value::String(Rc::new(text)))
 }
 
 // Works out the value of an expression. If an error arises, it also
@@ -94,12 +97,9 @@ fn eval_node<'a>(expr: &Expr<'a>, vars: &mut Env<'a, '_>) -> Result<Value, Error
         Expr::Variable(_, name) => {
             vars.get(*name).map(|variable| variable.value.clone()).ok_or(Error::UnknownName(name))
         },
-        Expr::Negate(_, inner) => {
-            let n = eval(inner, vars)?.int64("'-'")?;
-            n.checked_neg().map(Value::Int64).ok_or(Error::Overflow)
-        },
+        Expr::Negate(_, inner) => negate(eval(inner, vars)?, "'-'"),
         Expr::Not(_, inner) => Ok(Value::Boolean(!eval(inner, vars)?.boolean("'!'")?)),
-        Expr::BitNot(_, inner) => Ok(Value::Int64(!eval(inner, vars)?.int64("'~'")?)),
+        Expr::BitNot(_, inner) => negate(eval(inner, vars)?, "'~'"),
         Expr::And(_, left, right) => Ok(Value::Boolean(
             eval(left, vars)?.boolean("'&&'")? && eval(right, vars)?.boolean("'&&'")?,
         )),
@@ -115,7 +115,7 @@ fn eval_node<'a>(expr: &Expr<'a>, vars: &mut Env<'a, '_>) -> Result<Value, Error
             let b = eval(right, vars)?;
             let place = op.symbol();
             let (a, b) = match (op, a, b) {
-                (_, Value::Int64(a), Value::Int64(b)) => (a, b),
+                (_, a, b) if a.is_integer() && b.is_integer() => (a, b),
                 (Op::Equal, Value::Boolean(a), Value::Boolean(b)) => {
                     return Ok(Value::Boolean(a == b));
                 },
@@ -129,7 +129,7 @@ fn eval_node<'a>(expr: &Expr<'a>, vars: &mut Env<'a, '_>) -> Result<Value, Error
                     Op::Equal | Op::NotEqual | Op::Less | Op::LessEqual | Op::Greater | Op::GreaterEqual,
                     Value::Char(a),
                     Value::Char(b),
-                ) => (a as i64, b as i64),
+                ) => (Value::Byte(a), Value::Byte(b)),
                 (Op::Equal, Value::String(a), Value::String(b)) => return Ok(Value::Boolean(a == b)),
                 (Op::NotEqual, Value::String(a), Value::String(b)) => return Ok(Value::Boolean(a != b)),
                 (Op::Add, a @ Value::String(_), b) | (Op::Add, a, b @ Value::String(_)) => {
@@ -139,39 +139,76 @@ fn eval_node<'a>(expr: &Expr<'a>, vars: &mut Env<'a, '_>) -> Result<Value, Error
                     return Err(Error::WrongType {place, wanted: a.type_name(), found: b.type_name() });
                 },
                 (_, a, b) => {
-                    let found = if matches!(a, Value::Int64(_)) { b.type_name() } else { a.type_name() };
+                    let found = if a.is_integer() { b.type_name() } else { a.type_name() };
                     return Err(Error::WrongType {place, wanted: "Int64", found });
                 },
             };
-            let result = match op {
-                Op::Add => a.checked_add(b).map(Value::Int64),
-                Op::Subtract => a.checked_sub(b).map(Value::Int64),
-                Op::Multiply => a.checked_mul(b).map(Value::Int64),
-                Op::Divide | Op::Remainder if b == 0 => return Err(Error::DivideByZero),
-                Op::Divide => a.checked_div(b).map(Value::Int64),
-                Op::Remainder => a.checked_rem(b).map(Value::Int64),
-                Op::Equal => Some(Value::Boolean(a == b)),
-                Op::NotEqual => Some(Value::Boolean(a != b)),
-                Op::Less => Some(Value::Boolean(a < b)),
-                Op::LessEqual => Some(Value::Boolean(a <= b)),
-                Op::Greater => Some(Value::Boolean(a > b)),
-                Op::GreaterEqual => Some(Value::Boolean(a >= b)),
-                Op::BitAnd => Some(Value::Int64(a & b)),
-                Op::BitOr => Some(Value::Int64(a | b)),
-                Op::BitXor => Some(Value::Int64(a ^ b)),
-                Op::ShiftLeft => Some(Value::Int64(a.wrapping_shl(b as u32))),
-                Op::ShiftRight => Some(Value::Int64(a.wrapping_shr(b as u32))),
-            };
-            result.ok_or(Error::Overflow)
+            integers(*op, a, b)
         },
         Expr::Call(_, name, args) => call(name, args, vars)?.ok_or(Error::NoValue(name)),
         Expr::BuiltIn(_, builtin, args) => {
             call_builtin(*builtin, args, vars)?.ok_or(Error::NoValue(builtin.name()))
         },
-        Expr::Hex(_, inner, upper, width) => Ok(hex(eval(inner, vars)?.int64("hex")?, *upper, *width)),
+        Expr::Hex(_, inner, upper, width) => hex(eval(inner, vars)?, *upper, *width),
         Expr::Index(_, text, index) => char_at(text, index, vars),
         Expr::Member(_, value, name) => member(value, name, vars),
+        Expr::Cast(_, ty, inner) => cast(*ty, eval(inner, vars)?),
     }
+}
+
+// `-x` on an integer (or `~x` when `place` is `~`).
+#[inline(never)]
+fn negate<'a>(value: Value, place: &'static str) -> Result<Value, Error<'a>> {
+    let n = value.number(place)?;
+    let n = if place == "'~'" { value.type_of().wrap(!n) } else { -n };
+    value.with(n).ok_or(Error::OutOfRange(value.type_of()))
+}
+
+// Implementation of an operator between two integers.
+#[inline(never)]
+fn integers<'a>(op: Op, a: Value, b: Value) -> Result<Value, Error<'a>> {
+    let shift = matches!(op, Op::ShiftLeft | Op::ShiftRight);
+    let ty = match (&a, &b) {
+        _ if shift => a.type_of(),
+        (Value::Literal(_), _) => b.type_of(),
+        (_, Value::Literal(_)) => a.type_of(),
+        _ => a.type_of().common(b.type_of()).ok_or_else(|| {
+            Error::WrongType { place: op.symbol(), wanted: a.type_name(), found: b.type_name() }
+        })?
+    };
+    let (x, y) = (a.integer().unwrap_or_default(), b.integer().unwrap_or_default());
+    let (min, max) = ty.range().unwrap_or_default();
+    // A literal must fit the type.
+    if !(min..=max).contains(&x) || (!shift && !(min..=max).contains(&y)) {
+        return Err(Error::OutOfRange(ty));
+    }
+    let count = y & ((max - min).count_ones() as i128 - 1);
+    let n = match op {
+        Op::Add => x.checked_add(y),
+        Op::Subtract => x.checked_sub(y),
+        Op::Multiply => x.checked_mul(y),
+        Op::Divide | Op::Remainder if y == 0 => return Err(Error::DivideByZero),
+        Op::Divide => x.checked_div(y),
+        Op::Remainder => x.checked_rem(y),
+        Op::Equal => return Ok(Value::Boolean(x == y)),
+        Op::NotEqual => return Ok(Value::Boolean(x != y)),
+        Op::Less => return Ok(Value::Boolean(x < y)),
+        Op::LessEqual => return Ok(Value::Boolean(x <= y)),
+        Op::Greater => return Ok(Value::Boolean(x > y)),
+        Op::GreaterEqual => return Ok(Value::Boolean(x >= y)),
+        Op::BitAnd => Some(x & y),
+        Op::BitOr => Some(x | y),
+        Op::BitXor => Some(x ^ y),
+        Op::ShiftLeft => Some(ty.wrap(x << count)), // bits shifted out are lost
+        Op::ShiftRight => Some(x >> count),
+    };
+    // Two literals return a literal.
+    let value = match n {
+        Some(n) if matches!(a, Value::Literal(_)) && matches!(b, Value::Literal(_)) => a.with(n),
+        Some(n) => ty.integer(n),
+        None => None,
+    };
+    value.ok_or(Error::OutOfRange(ty))
 }
 
 // The Char at a given string index (`s[i]`).
@@ -193,6 +230,25 @@ fn member<'a>(value: &Expr<'a>, name: &'a str, vars: &mut Env<'a, '_>) -> Result
     match (eval(value, vars)?, name) {
         (Value::String(s), "Length") => Ok(Value::Int64(s.len() as i64)),
         (value, name) => Err(Error::NoMember { ty: value.type_name(), name }),
+    }
+}
+
+// Implementation of a type cast. (e.g. `(Byte)x`)
+#[inline(never)]
+fn cast<'a>(ty: Type, value: Value) -> Result<Value, Error<'a>> {
+    let number = match value {
+        Value::Char(c) => Some(c.into()),
+        _ => value.integer(),
+    };
+    match (number, ty) {
+        (Some(n), Type::Char) => match Type::Byte.wrap(n) {
+            code @ 0..=0x7F => Ok(Value::Char(code as u8)),
+            _ => Err(Error::OutOfRange(Type::Char)),
+        },
+        (Some(n), _) => ty.integer(ty.wrap(n)).ok_or_else(|| {
+            Error::WrongType { place: "a cast", wanted: "a number or Char", found: ty.name() }
+        }),
+        (None, _) => Err(Error::WrongType { place: "a cast", wanted: "a number or Char", found: value.type_name() })
     }
 }
 
@@ -218,9 +274,7 @@ pub(super) fn run<'a>(stmts: &[(usize, Stmt<'a>)], vars: &mut Env<'a, '_>) -> Re
             Stmt::Declare {name, ty, value, constant } => {
                 let value = eval(value, vars)?;
                 let ty = ty.unwrap_or(value.type_of());
-                if value.type_of() != ty {
-                    return Err(Error::VariableType { name, wanted: ty.name(), found: value.type_name() });
-                }
+                let value = value.store(ty, name)?;
                 vars.declare(name, Variable { value: value.clone(), constant: *constant })?;
                 Some(value)
             },
@@ -232,10 +286,7 @@ pub(super) fn run<'a>(stmts: &[(usize, Stmt<'a>)], vars: &mut Env<'a, '_>) -> Re
                 if variable.constant {
                     return Err(Error::Constant(name));
                 }
-                if value.type_of() != variable.value.type_of() {
-                    let wanted = variable.value.type_name();
-                    return Err(Error::VariableType { name, wanted, found: value.type_name() });
-                }
+                let value = value.store(variable.value.type_of(), name)?;
                 variable.value = value.clone();
                 Some(value)
             },
@@ -329,7 +380,7 @@ fn call_builtin<'a>(
 ) -> Result<Option<Value>, Error<'a>> {
     let mut values = Vec::new();
     for arg in args {
-        values.push(eval(arg, vars)?);
+        values.push(eval(arg, vars)?.into_type(Type::Int64));
     }
     match (builtin, values.as_slice()) {
         (BuiltIn::Write, [value]) => vars.host.write(&format!("{}", value)),
@@ -381,6 +432,20 @@ fn play<'a>(tune: &str, vars: &mut Env<'a, '_>) -> Result<(), Error<'a>> {
     Ok(())
 }
 
+#[inline(never)]
+fn parameters<'a>(
+    function: &Function<'a>,
+    args: &[Expr<'a>],
+    vars: &mut Env<'a, '_>,
+) -> Result<Vec<(&'a str, Variable)>, Error<'a>> {
+    let mut locals: Vec<(&'a str, Variable)> = Vec::new();
+    for ((param, ty), arg) in function.params.iter().zip(args) {
+        let value = eval(arg, vars)?.store(*ty, param)?;
+        locals.push((param, Variable { value, constant: false }));
+    }
+    Ok(locals)
+}
+
 // Calls a function and returns the value it gives back (or None).
 fn call<'a>(name: &'a str, args: &[Expr<'a>], vars: &mut Env<'a, '_>) -> Result<Option<Value>, Error<'a>> {
     // `functions` is a shared reference. We need a copy to use in case `vars` changes.
@@ -393,14 +458,7 @@ fn call<'a>(name: &'a str, args: &[Expr<'a>], vars: &mut Env<'a, '_>) -> Result<
     if vars.host.cancelled() {
         return Err(Error::Cancelled);
     }
-    let mut locals: Vec<(&'a str, Variable)> = Vec::new();
-    for ((param, ty), arg) in function.params.iter().zip(args) {
-        let value = eval(arg, vars)?;
-        if value.type_of() != *ty {
-            return Err(Error::VariableType { name: param, wanted: ty.name(), found: value.type_name() });
-        }
-        locals.push((param, Variable { value, constant: false }));
-    }
+    let locals = parameters(function, args, vars)?;
     let caller = core::mem::replace(&mut vars.locals, locals);
     vars.calls += 1;
     let flow = run_block(&function.body, vars);
@@ -411,7 +469,7 @@ fn call<'a>(name: &'a str, args: &[Expr<'a>], vars: &mut Env<'a, '_>) -> Result<
         Flow::Normal(_) | Flow::Break | Flow::Continue => None,
     };
     match (value, function.returns) {
-        (Some(value), Some(returns)) if value.type_of() == returns => Ok(Some(value)),
+        (Some(value), Some(returns)) => value.store(returns, name).map(Some),
         (None, None) => Ok(None),
         (None, Some(_)) => Err(Error::NoReturn(name)),
         (Some(value), returns) => {

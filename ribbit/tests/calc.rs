@@ -83,10 +83,11 @@ fn number_errors() {
         ("1 / 0;", "Error: division by zero"),
         ("7 % 0;", "Error: division by zero"),
         ("12345678901234567890;", "Error: number too big"),
-        ("9223372036854775807 + 1;", "Error: number too big"),
+        // A number too long to read is "too big"; a result that doesn't fit names its type.
+        ("9223372036854775807 + 1;", "Error: Int64 may only hold -9223372036854775808 to 9223372036854775807"),
         ("-9223372036854775807 - 1;", "-9223372036854775808"), // the smallest i64
-        ("-9223372036854775807 - 2;", "Error: number too big"),
-        ("-(-9223372036854775807 - 1);", "Error: number too big"),
+        ("-9223372036854775807 - 2;", "Error: Int64 may only hold -9223372036854775808 to 9223372036854775807"),
+        ("-(-9223372036854775807 - 1);", "Error: Int64 may only hold -9223372036854775808 to 9223372036854775807"),
     ]);
 }
 
@@ -460,7 +461,7 @@ fn shorthand() {
         ("Boolean b = true; b++;", "Error: '+' needs Int64, not Boolean"),
         ("x += true;", "Error: '+' needs Int64, not Boolean"),
         ("x /= 0;", "Error: division by zero"),
-        ("Int64 big = 9223372036854775807; big++;", "Error: number too big"),
+        ("Int64 big = 9223372036854775807; big++;", "Error: Int64 may only hold -9223372036854775808 to 9223372036854775807"),
         // -- is always one token, as in C#: --5 isn't 5, but - -5 is.
         ("--5;", "Error: '++' and '--' only work as a statement"),
         ("++x;", "Error: '++' and '--' only work as a statement"),
@@ -846,7 +847,7 @@ fn recursion() {
         ("Fib(20);", "6765"),
         ("Int64 Fact(Int64 n) { if (n <= 1) { return 1; } return n * Fact(n - 1); }", ""),
         ("Fact(20);", "2432902008176640000"),
-        ("Fact(21);", "Error: number too big"),
+        ("Fact(21);", "Error: Int64 may only hold -9223372036854775808 to 9223372036854775807"),
         // Runaway recursion stops with an error instead of crashing.
         ("Int64 Forever(Int64 n) { return Forever(n + 1); }", ""),
         ("Forever(0);", "Error: nested too deeply (over 48 KB of stack)"),
@@ -1090,4 +1091,125 @@ fn conditional() {
     // A mistake points at the ?, or just after the token a missing : follows.
     assert_eq!(before_mistake("1 ? 2 : 3;"), Some("1 "));
     assert_eq!(before_mistake("true ? 1;"), Some("true ? 1"));
+}
+
+#[test]
+fn integer_types() {
+    check(&[
+        // Each type holds its own range, and prints as a number.
+        ("Byte b = 200;", "200"),
+        ("SByte s = -100;", "-100"),
+        ("Int16 i = -30000;", "-30000"),
+        ("UInt16 u = 60000;", "60000"),
+        ("Int32 n = -2000000000;", "-2000000000"),
+        ("UInt32 m = 4000000000;", "4000000000"),
+        ("UInt64 big = 9223372036854775807;", "9223372036854775807"),
+        ("Byte zero; zero;", "0"),
+        ("Console.WriteLine(s);", "-100\n"),
+        // A literal takes the type it's used with, if it fits. So does
+        // arithmetic on literals, and a ?: that picks one.
+        ("Byte bad = 256;", "Error: Byte may only hold 0 to 255"),
+        ("SByte low = -129;", "Error: SByte may only hold -128 to 127"),
+        ("UInt64 negative = -1;", "Error: UInt64 may only hold 0 to 18446744073709551615"),
+        ("Byte sum = 2 + 3 * 4;", "14"),
+        ("Byte pick = true ? 1 : 2;", "1"),
+        ("b == 300;", "Error: Byte may only hold 0 to 255"),
+        ("big == 5 - 6;", "Error: UInt64 may only hold 0 to 18446744073709551615"),
+        // On its own a literal is an Int64, and once stored it stays one.
+        ("Boolean t = 5;", "Error: 't' needs Boolean, not Int64"),
+        ("var whole = 5; Boolean t = whole + b;", "Error: 't' needs Boolean, not Int64"),
+        ("Int64 w = 0; w = 5; Boolean t = w + b;", "Error: 't' needs Boolean, not Int64"),
+        ("Void Show(Int64 x) { Boolean t = x + b; }", ""),
+        ("Show(5);", "Error: 't' needs Boolean, not Int64"),
+        // Arithmetic keeps its type, and the answer must fit it.
+        ("Boolean t = b + 1;", "Error: 't' needs Boolean, not Byte"),
+        ("b + 55;", "255"),
+        ("Byte top = 255; top - 1;", "254"),
+        ("b + 56;", "Error: Byte may only hold 0 to 255"),
+        ("b * 2;", "Error: Byte may only hold 0 to 255"),
+        ("b - 201;", "Error: Byte may only hold 0 to 255"),
+        ("-b;", "Error: Byte may only hold 0 to 255"),
+        ("s - 28;", "-128"),
+        ("s - 29;", "Error: SByte may only hold -128 to 127"),
+        ("-s;", "100"),
+        ("b / 3;", "66"),
+        ("b % 7;", "4"),
+        ("var copy = b; copy += 50; copy++; copy;", "251"),
+        ("copy += 5;", "Error: Byte may only hold 0 to 255"),
+        // Two types give the smallest type that holds every value of both,
+        // and a cast is needed when there isn't one.
+        ("Boolean t = b + s;", "Error: 't' needs Boolean, not Int16"),
+        ("Boolean t = u + i;", "Error: 't' needs Boolean, not Int32"),
+        ("Boolean t = i + m;", "Error: 't' needs Boolean, not Int64"),
+        ("Boolean t = b + big;", "Error: 't' needs Boolean, not UInt64"),
+        ("b + s;", "100"),
+        ("u + i;", "30000"),
+        ("b < u;", "True"),
+        ("big + n;", "Error: '+' needs UInt64, not Int32"),
+        // A value goes into a bigger type by itself, but not into a smaller one.
+        ("Int64 wide = b; wide;", "200"),
+        ("Byte narrow = i;", "Error: 'narrow' needs Byte, not Int16"),
+        ("UInt16 unsigned = s;", "Error: 'unsigned' needs UInt16, not SByte"),
+        ("Int64 Twice(Int64 x) { return x * 2; }", ""),
+        ("Twice(b);", "400"),
+        ("Byte One() { return 1; }", ""),
+        ("Boolean t = One();", "Error: 't' needs Boolean, not Byte"),
+        ("Byte Low(Int64 x) { return x % 256; }", ""),
+        ("Low(5);", "Error: 'Low' needs Byte, not Int64"),
+        // Bits keep the type too. A shift loses the bits shifted out, and its
+        // count only uses as many low bits as the type needs: 3 for a Byte.
+        ("b & 0x0F;", "8"),
+        ("b | s;", "-36"),
+        ("~b;", "55"),
+        ("~s;", "99"),
+        ("b << 1;", "144"),
+        ("b << 9;", "144"),
+        ("b >> 1;", "100"),
+        ("s >> 1;", "-50"),
+        ("Boolean t = 1 << b;", "Error: 't' needs Boolean, not Int64"),
+        ("$\"{b:X} {s:X} {big:X} {u:x8}\";", "C8 9C 7FFFFFFFFFFFFFFF 0000ea60"),
+        // Built-ins and indexes take any integer that an Int64 holds.
+        ("\"hello\"[b - 199];", "e"),
+        ("\"hello\"[big];", "Error: an index needs Int64, not UInt64"),
+        ("Timer.Sleep(b); Timer.Uptime();", "1434"),
+    ]);
+}
+
+#[test]
+fn casts() {
+    check(&[
+        // A cast gives a number another type...
+        ("Int64 x = 300;", "300"),
+        ("(Int16)x;", "300"),
+        ("Boolean t = (Int16)x;", "Error: 't' needs Boolean, not Int16"),
+        // ...and keeps its low bits when it doesn't fit, as in C#.
+        ("(Byte)x;", "44"),
+        ("(SByte)200;", "-56"),
+        ("(Byte)-1;", "255"),
+        ("(UInt64)-1;", "18446744073709551615"),
+        ("(Int64)(UInt64)-1;", "-1"),
+        ("(UInt32)(Int16)-2;", "4294967294"),
+        // It binds like '-', before any operator between two values.
+        ("(Byte)x + 1;", "45"),
+        ("(Byte)255 + 1;", "Error: Byte may only hold 0 to 255"),
+        ("(Byte)(255 + 1);", "0"),
+        ("UInt64 u = 5; x + (Int64)u;", "305"),
+        // A Char becomes a number, or a number a Char, only with a cast.
+        ("Char c = 'A';", "A"),
+        ("(Byte)c;", "65"),
+        ("(Int64)c + 1;", "66"),
+        ("(Char)((Byte)c + 1);", "B"),
+        ("(Char)353;", "a"),
+        ("(Char)200;", "Error: Char may only hold '\\x00' to '\\x7F'"),
+        ("Byte code = c;", "Error: 'code' needs Byte, not Char"),
+        // Only numbers and Chars can be cast.
+        ("(Byte)true;", "Error: a cast needs a number or Char, not Boolean"),
+        ("(Int32)\"5\";", "Error: a cast needs a number or Char, not String"),
+        ("(String)5;", "Error: a cast needs a number or Char, not String"),
+        // A type's name in brackets is only a cast with a value after it.
+        ("(Byte);", "Error: expected a number, variable, or '('"),
+        ("(Byte x);", "Error: expected a number, variable, or '('"),
+    ]);
+    // A mistake in a cast points at its '('.
+    assert_eq!(before_mistake("1 + (Char)200;"), Some("1 + "));
 }

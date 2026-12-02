@@ -3,14 +3,15 @@
 use core::fmt;
 use super::MAX_STACK;
 use super::run::MAX_LOOP_ROUNDS;
-use super::value::Value;
+use super::value::{Type, Value};
 
 pub enum Error<'a> {
     BadChar(char),                  // a character that isn't part of any token
     Syntax(&'static str),           // the tokens don't form an expression
     OpenComment,                    // an open block comment (/*) with no closing token (*/)
     DivideByZero,
-    Overflow,                       // a number or result is too big for an i64
+    Overflow,                       // a number is too big for an i64
+    OutOfRange(Type),               // a number will not fit its declared type
     UnknownName(&'a str),           // a name with no value stored under it
     LoopLimit,                      // a loop repeated `MAX_LOOP_ROUNDS` times
     Cancelled,                      // program terminated by the host
@@ -42,6 +43,11 @@ impl fmt::Display for Error<'_> {
             Error::OpenComment => write!(f, "missing a closing */"),
             Error::DivideByZero => write!(f, "division by zero"),
             Error::Overflow => write!(f, "number too big"),
+            Error::OutOfRange(Type::Char) => write!(f, "Char may only hold '\\x00' to '\\x7F'"),
+            Error::OutOfRange(ty) => {
+                let (min, max) = ty.range().unwrap_or_default();
+                write!(f, "{} may only hold {} to {}", ty.name(), min as i64, max as u64)
+            },
             Error::UnknownName(name) => write!(f, "'{}' is not a command or variable", name),
             Error::LoopLimit => write!(f, "loop stopped after {} rounds", MAX_LOOP_ROUNDS),
             Error::Cancelled => write!(f, "keyboard interrupt (Ctrl+C) pressed"),

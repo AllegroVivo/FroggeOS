@@ -8,9 +8,9 @@ use super::value::{Type, Value};
 pub(super) enum Expr<'a> {
     Literal(Value),
     Variable(usize, &'a str),                           // x
-    Negate(usize, Box<Expr<'a>>),                       // !
-    Not(usize, Box<Expr<'a>>),                          //
-    BitNot(usize, Box<Expr<'a>>),                       //
+    Negate(usize, Box<Expr<'a>>),                       // -
+    Not(usize, Box<Expr<'a>>),                          // !
+    BitNot(usize, Box<Expr<'a>>),                       // ~
     Binary(usize, Op, Box<Expr<'a>>, Box<Expr<'a>>),    // <</>>
     And(usize, Box<Expr<'a>>, Box<Expr<'a>>),           // &&
     Or(usize, Box<Expr<'a>>, Box<Expr<'a>>),            // ||
@@ -20,6 +20,7 @@ pub(super) enum Expr<'a> {
     Index(usize, Box<Expr<'a>>, Box<Expr<'a>>),         // x[i]
     Member(usize, Box<Expr<'a>>, &'a str),              // x.Length
     Conditional(usize, Box<Expr<'a>>, Box<Expr<'a>>, Box<Expr<'a>>),    // c ? a : b
+    Cast(usize, Type, Box<Expr<'a>>),                   // (Byte)x
 }
 
 impl Expr<'_> {
@@ -28,16 +29,16 @@ impl Expr<'_> {
             Expr::Literal(_) => None,
             Expr::Variable(at, ..) | Expr::Negate(at, ..) | Expr::Not(at, ..) | Expr::BitNot(at, ..)
             | Expr::Binary(at, ..) | Expr::And(at, ..) | Expr::Or(at, ..) | Expr::Call(at, ..)
-            | Expr::BuiltIn(at, ..) | Expr::Hex(at, ..) | Expr::Index(at, ..) | Expr::Member(at, ..) 
-            | Expr::Conditional(at, ..) => Some(*at),
+            | Expr::BuiltIn(at, ..) | Expr::Hex(at, ..) | Expr::Index(at, ..) | Expr::Member(at, ..)
+            | Expr::Conditional(at, ..) | Expr::Cast(at, ..) => Some(*at),
         }
     }
 }
 
 #[derive(Copy, Clone)]
 pub(super) enum BuiltIn {
-    Write,              // Console.Write(str)
-    WriteLine,          // Console.WriteLine(str) / Console.WriteLine()
+    Write,              // Console.Write(msg)
+    WriteLine,          // Console.WriteLine([msg])
     Clear,              // Console.Clear()
     Uptime,             // Timer.Uptime()
     Sleep,              // Timer.Sleep(ms)
