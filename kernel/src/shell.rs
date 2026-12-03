@@ -649,8 +649,9 @@ fn _language_breakdown() {
     println!("math: + - * / %   compare: == != < <= > >=   logic: && || !   c ? a : b");
     println!("bits: & | ^ ~ << >>   assign: = += -= *= /= %= &= |= ^= <<= >>= ++ --");
     println!("--- Types -------------------------------------");
-    println!("numbers: Byte SByte Int16 UInt16 Int32 UInt32 Int64 UInt64 (42, 0x2A)");
-    println!("others: Boolean (true), Char ('A'), String (\"hi\"), Void (functions)");
+    println!("integers: Byte SByte Int16 UInt16 Int32 UInt32 Int64 UInt64 (42, 0x2A)");
+    println!("floats: Single Double (3.14, 1.5E-3)");
+    println!("others: Boolean, Char, String, Void");
     println!("--- Keywords ----------------------------------");
     println!("if, else, while, do, for, break, continue, return, assert,");
     println!("var, const, true, false");

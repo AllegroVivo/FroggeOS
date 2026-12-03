@@ -44,6 +44,12 @@ impl fmt::Display for Error<'_> {
             Error::DivideByZero => write!(f, "division by zero"),
             Error::Overflow => write!(f, "number too big"),
             Error::OutOfRange(Type::Char) => write!(f, "Char may only hold '\\x00' to '\\x7F'"),
+            Error::OutOfRange(Type::Single) => {
+                write!(f, "Single may only hold {} to {}", Value::Single(f32::MIN), Value::Single(f32::MAX))
+            },
+            Error::OutOfRange(Type::Double) => {
+                write!(f, "Double may only hold {} to {}", Value::Double(f64::MIN), Value::Double(f64::MAX))
+            },
             Error::OutOfRange(ty) => {
                 let (min, max) = ty.range().unwrap_or_default();
                 write!(f, "{} may only hold {} to {}", ty.name(), min as i64, max as u64)

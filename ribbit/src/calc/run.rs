@@ -113,37 +113,7 @@ fn eval_node<'a>(expr: &Expr<'a>, vars: &mut Env<'a, '_>) -> Result<Value, Error
         Expr::Binary(_, op, left, right) => {
             let a = eval(left, vars)?;
             let b = eval(right, vars)?;
-            let place = op.symbol();
-            let (a, b) = match (op, a, b) {
-                (_, a, b) if a.is_integer() && b.is_integer() => (a, b),
-                (Op::Equal, Value::Boolean(a), Value::Boolean(b)) => {
-                    return Ok(Value::Boolean(a == b));
-                },
-                (Op::NotEqual, Value::Boolean(a), Value::Boolean(b)) => {
-                    return Ok(Value::Boolean(a != b));
-                }
-                (Op::BitAnd, Value::Boolean(a), Value::Boolean(b)) => return Ok(Value::Boolean(a & b)),
-                (Op::BitOr, Value::Boolean(a), Value::Boolean(b)) => return Ok(Value::Boolean(a | b)),
-                (Op::BitXor, Value::Boolean(a), Value::Boolean(b)) => return Ok(Value::Boolean(a ^ b)),
-                (
-                    Op::Equal | Op::NotEqual | Op::Less | Op::LessEqual | Op::Greater | Op::GreaterEqual,
-                    Value::Char(a),
-                    Value::Char(b),
-                ) => (Value::Byte(a), Value::Byte(b)),
-                (Op::Equal, Value::String(a), Value::String(b)) => return Ok(Value::Boolean(a == b)),
-                (Op::NotEqual, Value::String(a), Value::String(b)) => return Ok(Value::Boolean(a != b)),
-                (Op::Add, a @ Value::String(_), b) | (Op::Add, a, b @ Value::String(_)) => {
-                    return Ok(Value::String(Rc::new(format!("{}{}", a, b))))
-                },
-                (Op::Equal | Op::NotEqual | Op::BitAnd | Op::BitOr | Op::BitXor, a, b) if a.type_of() != b.type_of() => {
-                    return Err(Error::WrongType {place, wanted: a.type_name(), found: b.type_name() });
-                },
-                (_, a, b) => {
-                    let found = if a.is_integer() { b.type_name() } else { a.type_name() };
-                    return Err(Error::WrongType {place, wanted: "Int64", found });
-                },
-            };
-            integers(*op, a, b)
+            binary(*op, a, b)
         },
         Expr::Call(_, name, args) => call(name, args, vars)?.ok_or(Error::NoValue(name)),
         Expr::BuiltIn(_, builtin, args) => {
@@ -156,9 +126,55 @@ fn eval_node<'a>(expr: &Expr<'a>, vars: &mut Env<'a, '_>) -> Result<Value, Error
     }
 }
 
+// An operator between two values.
+#[inline(never)]
+fn binary<'a>(op: Op, a: Value, b: Value) -> Result<Value, Error<'a>> {
+    let place = op.symbol();
+    let (a, b) = match (op, a, b) {
+        (_, a, b) if a.type_of().is_number() && b.type_of().is_number() => (a, b),
+        (Op::Equal, Value::Boolean(a), Value::Boolean(b)) => {
+            return Ok(Value::Boolean(a == b));
+        },
+        (Op::NotEqual, Value::Boolean(a), Value::Boolean(b)) => {
+            return Ok(Value::Boolean(a != b));
+        }
+        (Op::BitAnd, Value::Boolean(a), Value::Boolean(b)) => return Ok(Value::Boolean(a & b)),
+        (Op::BitOr, Value::Boolean(a), Value::Boolean(b)) => return Ok(Value::Boolean(a | b)),
+        (Op::BitXor, Value::Boolean(a), Value::Boolean(b)) => return Ok(Value::Boolean(a ^ b)),
+        (
+            Op::Equal | Op::NotEqual | Op::Less | Op::LessEqual | Op::Greater | Op::GreaterEqual,
+            Value::Char(a),
+            Value::Char(b),
+        ) => (Value::Byte(a), Value::Byte(b)),
+        (Op::Equal, Value::String(a), Value::String(b)) => return Ok(Value::Boolean(a == b)),
+        (Op::NotEqual, Value::String(a), Value::String(b)) => return Ok(Value::Boolean(a != b)),
+        (Op::Add, a @ Value::String(_), b) | (Op::Add, a, b @ Value::String(_)) => {
+            return Ok(Value::String(Rc::new(format!("{}{}", a, b))))
+        },
+        (Op::Equal | Op::NotEqual | Op::BitAnd | Op::BitOr | Op::BitXor, a, b) if a.type_of() != b.type_of() => {
+            return Err(Error::WrongType {place, wanted: a.type_name(), found: b.type_name() });
+        },
+        (_, a, b) => {
+            let found = if a.type_of().is_number() { b.type_name() } else { a.type_name() };
+            return Err(Error::WrongType {place, wanted: "Int64", found });
+        },
+    };
+    if a.type_of().is_float() || b.type_of().is_float() {
+        floats(op, a, b)
+    } else {
+        integers(op, a, b)
+    }
+}
+
 // `-x` on an integer (or `~x` when `place` is `~`).
 #[inline(never)]
 fn negate<'a>(value: Value, place: &'static str) -> Result<Value, Error<'a>> {
+    match value {
+        Value::Single(x) if place == "'-'" => return Ok(Value::Single(-x)),
+        Value::Double(x) if place == "'-'" => return Ok(Value::Double(-x)),
+        Value::Real(x) if place == "'-'" => return Ok(Value::Real(-x)),
+        _ => {},
+    }
     let n = value.number(place)?;
     let n = if place == "'~'" { value.type_of().wrap(!n) } else { -n };
     value.with(n).ok_or(Error::OutOfRange(value.type_of()))
@@ -211,6 +227,41 @@ fn integers<'a>(op: Op, a: Value, b: Value) -> Result<Value, Error<'a>> {
     value.ok_or(Error::OutOfRange(ty))
 }
 
+// Implementation of an operator between two numbers, at least one of which is a float.
+#[inline(never)]
+fn floats<'a>(op: Op, a: Value, b: Value) -> Result<Value, Error<'a>> {
+    let literal = |value: &Value| matches!(value, Value::Literal(_) | Value::Real(_));
+    let literals = literal(&a) && literal(&b);
+    let ty = match (&a, &b) {
+        (Value::Real(_), Value::Single(_)) | (Value::Single(_), Value::Real(_)) => Type::Single,
+        _ => a.type_of().common(b.type_of()).unwrap_or(Type::Double),
+    };
+    let (a, b) = (a.into_type(ty), b.into_type(ty));
+    if a.type_of() != ty || b.type_of() != ty {
+        return Err(Error::OutOfRange(ty));
+    }
+    let (x, y) = (a.float().unwrap_or_default(), b.float().unwrap_or_default());
+    let n = match op {
+        Op::Add => x + y,
+        Op::Subtract => x - y,
+        Op::Multiply => x * y,
+        Op::Divide => x / y,
+        Op::Remainder => x % y,
+        Op::Equal => return Ok(Value::Boolean(x == y)),
+        Op::NotEqual => return Ok(Value::Boolean(x != y)),
+        Op::Less => return Ok(Value::Boolean(x < y)),
+        Op::LessEqual => return Ok(Value::Boolean(x <= y)),
+        Op::Greater => return Ok(Value::Boolean(x > y)),
+        Op::GreaterEqual => return Ok(Value::Boolean(x >= y)),
+        _ => return Err(Error::WrongType { place: op.symbol(), wanted: "Int64", found: ty.name() }),
+    };
+    Ok(match ty {
+        _ if literals => Value::Real(n),
+        Type::Single => Value::Single(n as f32),
+        _ => Value::Double(n),
+    })
+}
+
 // The Char at a given string index (`s[i]`).
 #[inline(never)]
 fn char_at<'a>(text: &Expr<'a>, index: &Expr<'a>, vars: &mut Env<'a, '_>) -> Result<Value, Error<'a>> {
@@ -236,19 +287,30 @@ fn member<'a>(value: &Expr<'a>, name: &'a str, vars: &mut Env<'a, '_>) -> Result
 // Implementation of a type cast. (e.g. `(Byte)x`)
 #[inline(never)]
 fn cast<'a>(ty: Type, value: Value) -> Result<Value, Error<'a>> {
-    let number = match value {
-        Value::Char(c) => Some(c.into()),
-        _ => value.integer(),
+    let not_number = |found| Error::WrongType { place: "a cast", wanted: "a number or Char", found };
+    if !(ty.is_number() || ty == Type::Char) {
+        return Err(not_number(ty.name()));
+    }
+    let n = match (value.float(), &value) {
+        (Some(x), _) if ty == Type::Single => return Ok(Value::Single(x as f32)),
+        (Some(x), _) if ty == Type::Double => return Ok(Value::Double(x)),
+        (Some(x), _) => {
+            let (min, max) = ty.range().unwrap_or((0, 0x7F)); // Char max
+            if x.is_nan() || !(min..=max).contains(&(x as i128)) {
+                return Err(Error::OutOfRange(ty));
+            }
+            x as i128
+        },
+        (None, Value::Char(c)) => (*c).into(),
+        (None, _) => value.integer().ok_or(not_number(value.type_name()))?,
     };
-    match (number, ty) {
-        (Some(n), Type::Char) => match Type::Byte.wrap(n) {
+    match ty {
+        Type::Single | Type::Double => ty.integer(n).ok_or(not_number(ty.name())),
+        Type::Char => match Type::Byte.wrap(n) {
             code @ 0..=0x7F => Ok(Value::Char(code as u8)),
             _ => Err(Error::OutOfRange(Type::Char)),
         },
-        (Some(n), _) => ty.integer(ty.wrap(n)).ok_or_else(|| {
-            Error::WrongType { place: "a cast", wanted: "a number or Char", found: ty.name() }
-        }),
-        (None, _) => Err(Error::WrongType { place: "a cast", wanted: "a number or Char", found: value.type_name() })
+        _ => ty.integer(ty.wrap(n)).ok_or(not_number(ty.name())),
     }
 }
 

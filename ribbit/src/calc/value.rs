@@ -1,9 +1,11 @@
 // The values Ribbit works with, and the variables that hold them.
 
 use alloc::collections::BTreeMap;
+use alloc::format;
 use alloc::rc::Rc;
 use alloc::string::String;
 use core::fmt;
+use core::str::FromStr;
 use super::error::Error;
 
 // A value that the language works with.
@@ -20,7 +22,10 @@ pub enum Value {
     UInt32(u32),
     Int64(i64),
     UInt64(u64),
-    Literal(i64),  // a number written in code - stored as i64 until its proper type can be inferred.
+    Single(f32),
+    Double(f64),
+    Literal(i64),       // a number written in code - stored as i64 until its proper type can be inferred
+    Real(f64),          // a decimal number written literally in code
 }
 
 impl Value {
@@ -37,16 +42,13 @@ impl Value {
             Value::UInt32(_) => Type::UInt32,
             Value::Int64(_) | Value::Literal(_) => Type::Int64,
             Value::UInt64(_) => Type::UInt64,
+            Value::Single(_) => Type::Single,
+            Value::Double(_) | Value::Real(_) => Type::Double,
         }
     }
 
     pub fn type_name(&self) -> &'static str {
         self.type_of().name()
-    }
-
-    // Whether this value is a whole number of any type.
-    pub(super) fn is_integer(&self) -> bool {
-        INTEGERS.contains(&self.type_of())
     }
 
     // The number in an integer value.
@@ -64,6 +66,15 @@ impl Value {
         })
     }
 
+    // The number as a floating point value.
+    pub(super) fn float(&self) -> Option<f64> {
+        match *self {
+            Value::Single(x) => Some(x.into()),
+            Value::Double(x) | Value::Real(x) => Some(x),
+            _ => None,
+        }
+    }
+
     // The number in an integer value, or a mistake a `place`.
     pub(super) fn number<'a>(&self, place: &'static str) -> Result<i128, Error<'a>> {
         self.integer().ok_or_else(|| Error::WrongType { place, wanted: "Int64", found: self.type_name() })
@@ -79,9 +90,11 @@ impl Value {
 
     // This value as type `ty`.
     pub(super) fn into_type(self, ty: Type) -> Value {
-        let literal = matches!(self, Value::Literal(_));
-        match self.integer() {
-            Some(n) if literal || self.type_of().common(ty) == Some(ty) => ty.integer(n).unwrap_or(self),
+        let literal = matches!(self, Value::Literal(_) | Value::Real(_));
+        let converts = literal || self.type_of().common(ty) == Some(ty);
+        match (self.integer(), self.float()) {
+            (Some(n), _) if converts => ty.integer(n).unwrap_or(self),
+            (_, Some(n)) if converts => ty.float(n).unwrap_or(self),
             _ => self,
         }
     }
@@ -91,6 +104,7 @@ impl Value {
         match self.into_type(ty) {
             value if value.type_of() == ty => Ok(value),
             Value::Literal(_) if ty.range().is_some() => Err(Error::OutOfRange(ty)),
+            Value::Real(_) if ty == Type::Single => Err(Error::OutOfRange(ty)),
             value => Err(Error::VariableType { name, wanted: ty.name(), found: value.type_name() }),
         }
     }
@@ -118,8 +132,45 @@ impl fmt::Display for Value {
             Value::Char(c) => write!(f, "{}", *c as char),
             Value::String(s) => write!(f, "{}", s),
             Value::UInt64(n) => write!(f, "{}", n),
+            Value::Single(x) => write_float(f, &shortest(*x), 9),
+            Value::Double(x) | Value::Real(x) => write_float(f, &shortest(*x), 17),
             number => write!(f, "{}", number.integer().unwrap_or_default() as i64)
         }
+    }
+}
+
+// Number `x` in exponential format with the fewest digits that read back as `x`.
+fn shortest<T: fmt::LowerExp + FromStr + PartialEq>(x: T) -> String {
+    let e = format!("{:e}", x);
+    let digits = e.split('e').next().unwrap_or_default().bytes().filter(u8::is_ascii_digit).count();
+    let rounded = format!("{:.*e}", digits.saturating_sub(1), x);
+    if rounded.parse::<T>().ok() == Some(x) { rounded } else { e }
+}
+
+// Writes a floating point number out.
+fn write_float(f: &mut fmt::Formatter<'_>, e: &str, max: i32) -> fmt::Result {
+    let (sign, e) = match e.strip_prefix('-') {
+        Some(rest) => ("-", rest),
+        None => ("", e),
+    };
+    let Some((mantissa, exponent)) = e.split_once('e') else {
+        return write!(f, "{}{}", sign, if e == "inf" { "Infinity" } else { e });
+    };
+    let exponent: i32 = exponent.parse().unwrap_or(0);
+    let digits = mantissa.replace('.', "");
+    if exponent < -4 || exponent >= max {
+        let (first, rest) = digits.split_at(1);
+        let point = if rest.is_empty() { "" } else { "." };
+        let exponent_sign = if exponent < 0 { "-" } else { "+" };
+        write!(f, "{}{}{}{}E{}{:02}", sign, first, point, rest, exponent_sign, exponent.abs())
+    } else if exponent < 0 {
+        let width = digits.len() + (-exponent - 1) as usize;
+        write!(f, "{}0.{:0>width$}", sign, digits, width = width)
+    } else if digits.len() > exponent as usize + 1 {
+        let (whole, fraction) = digits.split_at(exponent as usize + 1);
+        write!(f, "{}{}.{}", sign, whole, fraction)
+    } else {
+        write!(f, "{}{:0<width$}", sign, digits, width = exponent as usize + 1)
     }
 }
 
@@ -137,6 +188,8 @@ pub enum Type {
     UInt32,
     Int64,
     UInt64,
+    Single,
+    Double,
 }
 
 const INTEGERS: [Type; 8] = [
@@ -164,7 +217,19 @@ impl Type {
             Type::UInt32 => "UInt32",
             Type::Int64 => "Int64",
             Type::UInt64 => "UInt64",
+            Type::Single => "Single",
+            Type::Double => "Double",
         }
+    }
+
+    // Whether this is a floating point type.
+    pub(super) fn is_float(self) -> bool {
+        matches!(self, Type::Single | Type::Double)
+    }
+
+    // Whether this is a number type.
+    pub(super) fn is_number(self) -> bool {
+        INTEGERS.contains(&self) || self.is_float()
     }
 
     // The value of a variable declared with no assignment.
@@ -192,7 +257,7 @@ impl Type {
         })
     }
 
-    // The value of this integer type that olds `n`, if it fits.
+    // The value of this integer type that holds `n`, if it fits. Rounded for floats.
     pub(super) fn integer(self, n: i128) -> Option<Value> {
         Some(match self {
             Type::Byte => Value::Byte(n.try_into().ok()?),
@@ -203,8 +268,20 @@ impl Type {
             Type::UInt32 => Value::UInt32(n.try_into().ok()?),
             Type::Int64 => Value::Int64(n.try_into().ok()?),
             Type::UInt64 => Value::UInt64(n.try_into().ok()?),
+            Type::Single => Value::Single(n as f32),
+            Type::Double => Value::Double(n as f64),
             _ => return None,
         })
+    }
+
+    // The value of this float type that holds `x`.
+    pub(super) fn float(self, x: f64) -> Option<Value> {
+        match self {
+            Type::Single if x.is_finite() && (x as f32).is_infinite() => None,
+            Type::Single => Some(Value::Single(x as f32)),
+            Type::Double => Some(Value::Double(x)),
+            _ => None,
+        }
     }
 
     // `n` brought into this integer type's range by keeping its low bits.
@@ -213,12 +290,19 @@ impl Type {
         (n.wrapping_sub(min) & (max - min)) + min
     }
 
-    // The smallest integer type that will hold every value of both types.
+    // The smallest number type that will hold every value of both types.
     pub(super) fn common(self, other: Type) -> Option<Type> {
-        let ((a_min, a_max), (b_min, b_max)) = (self.range()?, other.range()?);
-        INTEGERS.into_iter().find(|ty| {
-            ty.range().is_some_and(|(min, max)| min <= a_min.min(b_min) && max >= a_max.max(b_max))
-        })
+        match (self, other) {
+            _ if !(self.is_number() && other.is_number()) => None,
+            (Type::Double, _) | (_, Type::Double) => Some(Type::Double),
+            (Type::Single, _) | (_, Type::Single) => Some(Type::Single),
+            _ => {
+                let ((a_min, a_max), (b_min, b_max)) = (self.range()?, other.range()?);
+                INTEGERS.into_iter().find(|ty| {
+                    ty.range().is_some_and(|(min, max)| min <= a_min.min(b_min) && max >= a_max.max(b_max))
+                })
+            },
+        }
     }
 }
 

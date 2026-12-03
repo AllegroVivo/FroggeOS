@@ -563,6 +563,7 @@ impl<'a> Parser<'a> {
         let at = self.here();
         match self.next() {
             Some(Token::Number(n)) => Ok(Expr::Literal(Value::Literal(n))),
+            Some(Token::Real(x)) => Ok(Expr::Literal(Value::Real(x))),
             Some(Token::True) => Ok(Expr::Literal(Value::Boolean(true))),
             Some(Token::False) => Ok(Expr::Literal(Value::Boolean(false))),
             Some(Token::Char(raw)) => character(raw),

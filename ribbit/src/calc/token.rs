@@ -12,6 +12,7 @@ use super::value::Type;
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Token<'a> {
     Number(i64),        // 420
+    Real(f64),          // 3.14
     Name(&'a str),      // Name
     Plus,               // +
     Minus,              // -
@@ -192,19 +193,34 @@ pub(super) fn tokenize<'a>(
                 Token::Number(value)
             },
             '0'..='9' => {
-                let mut value = (c as u8 - b'0') as i64;
-                while let Some(&(_, d)) = chars.peek() {
-                    if !d.is_ascii_digit() {
-                        break;
+                // The number's digits, then a fraction and an exponent if present.
+                let bytes = text.as_bytes();
+                let digits_from = |mut i: usize| {
+                    while bytes.get(i).is_some_and(u8::is_ascii_digit) {
+                        i += 1;
                     }
-                    chars.next();
-                    let digit = (d as u8 - b'0') as i64;
-                    value = value
-                        .checked_mul(10)
-                        .and_then(|v| v.checked_add(digit))
-                        .ok_or((Error::Overflow, start))?;
+                    i
+                };
+                let mut end = digits_from(start);
+                if bytes.get(end) == Some(&b'.') && bytes.get(end + 1).is_some_and(u8::is_ascii_digit) {
+                    end = digits_from(end + 1);
                 }
-                Token::Number(value)
+                if matches!(bytes.get(end), Some(b'e' | b'E')) {
+                    let sign = usize::from(matches!(bytes.get(end + 1), Some(b'+' | b'-')));
+                    if bytes.get(end + 1 + sign).is_some_and(u8::is_ascii_digit) {
+                        end = digits_from(end + 1 + sign);
+                    }
+                }
+                while chars.next_if(|&(i, _)| i < end).is_some() {}
+                let number = &text[start..end];
+                if number.bytes().all(|b| b.is_ascii_digit()) {
+                    Token::Number(number.parse().map_err(|_| (Error::Overflow, start))?)
+                } else {
+                    match number.parse::<f64>() {
+                        Ok(x) if x.is_finite() => Token::Real(x),
+                        _ => return Err((Error::OutOfRange(Type::Double), start)),
+                    }
+                }
             }
             'a'..='z' | 'A'..='Z' | '_' => {
                 let mut end = start + 1;
@@ -231,6 +247,8 @@ pub(super) fn tokenize<'a>(
                     "UInt32" => Token::Type(Type::UInt32),
                     "Int64" => Token::Type(Type::Int64),
                     "UInt64" => Token::Type(Type::UInt64),
+                    "Single" => Token::Type(Type::Single),
+                    "Double" => Token::Type(Type::Double),
                     "Boolean" => Token::Type(Type::Boolean),
                     "Char" => Token::Type(Type::Char),
                     "String" => Token::Type(Type::String),

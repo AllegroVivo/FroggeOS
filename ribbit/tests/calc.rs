@@ -1213,3 +1213,128 @@ fn casts() {
     // A mistake in a cast points at its '('.
     assert_eq!(before_mistake("1 + (Char)200;"), Some("1 + "));
 }
+
+#[test]
+fn floats() {
+    check(&[
+        // A number with a point is a Double. It prints as C# prints it: the
+        // fewest digits that read back as the same number.
+        ("3.14;", "3.14"),
+        ("0.1 + 0.2;", "0.30000000000000004"),
+        ("1.0;", "1"),
+        ("-0.0;", "-0"),
+        ("1.0 / 3;", "0.3333333333333333"),
+        // 486634.125 is halfway between 486634.12 and 486634.13, and like C#,
+        // a Single picks the one ending in an even digit.
+        ("(Single)486634.125;", "486634.12"),
+        // E notation can be typed, and prints past 17 digits or under 0.0001.
+        ("1E15;", "1000000000000000"),
+        ("1e17;", "1E+17"),
+        ("1.5E-3;", "0.0015"),
+        ("0.00001;", "1E-05"),
+        ("6.02e+23;", "6.02E+23"),
+        ("1e400;", "Error: Double may only hold -1.7976931348623157E+308 to 1.7976931348623157E+308"),
+        // A point needs a digit after it, so this is 2's member Length.
+        ("2.Length;", "Error: Int64 has no member 'Length'"),
+        // Declared floats, and the zero they start at.
+        ("Double d = 2.5;", "2.5"),
+        ("var v = 0.5;", "0.5"),
+        ("Boolean t = v;", "Error: 't' needs Boolean, not Double"),
+        ("Double zero; zero;", "0"),
+        ("Single none; none;", "0"),
+        // A float literal takes a Single's type if it fits, as integer ones do.
+        ("Single s = 0.1;", "0.1"),
+        ("s * 3;", "0.3"),
+        ("s + 2.5;", "2.6"),
+        ("Boolean t = s + 2.5;", "Error: 't' needs Boolean, not Single"),
+        ("Single big = 1e39;", "Error: Single may only hold -3.4028235E+38 to 3.4028235E+38"),
+        ("s * 1e39;", "Error: Single may only hold -3.4028235E+38 to 3.4028235E+38"),
+        // A Single holds fewer digits, so it prints fewer.
+        ("Single third = 1.0 / 3; third;", "0.33333334"),
+        ("Single many = 123456789; many;", "123456790"),
+        ("Double wide = s; wide;", "0.10000000149011612"),
+        // Integers go into floats by themselves, and a Single into a Double.
+        // The other way needs a cast.
+        ("Int64 n = 7; Double fromInt = n; fromInt;", "7"),
+        ("Single narrow = d;", "Error: 'narrow' needs Single, not Double"),
+        ("Int64 whole = d;", "Error: 'whole' needs Int64, not Double"),
+        ("Byte b = 2.5;", "Error: 'b' needs Byte, not Double"),
+        // An integer with a float gives that float, and a Single with a
+        // Double gives a Double.
+        ("n / 2;", "3"),
+        ("n / 2.0;", "3.5"),
+        ("n + d;", "9.5"),
+        ("n * s;", "0.7"),
+        ("Boolean t = n * s;", "Error: 't' needs Boolean, not Single"),
+        ("Boolean t = s * d;", "Error: 't' needs Boolean, not Double"),
+        ("d == 2.5;", "True"),
+        ("n > d;", "True"),
+        ("-d;", "-2.5"),
+        ("-s;", "-0.1"),
+        ("d % 1;", "0.5"),
+        ("-5.5 % 2;", "-1.5"),
+        ("var count = 1.5; count++; count += 0.25; count;", "2.75"),
+        ("UInt64 top = (UInt64)-1; top + 0.0;", "1.8446744073709552E+19"),
+        // As in C#, dividing by zero or going past the biggest Double gives
+        // Infinity, and 0.0 / 0 gives NaN, which equals nothing, not even NaN.
+        ("1.0 / 0;", "Infinity"),
+        ("-1 / 0.0;", "-Infinity"),
+        ("Double huge = 1e308; huge * 10;", "Infinity"),
+        ("var nan = 0.0 / 0; nan;", "NaN"),
+        ("nan == nan;", "False"),
+        ("nan != nan;", "True"),
+        ("d % 0;", "NaN"),
+        ("n / 0;", "Error: division by zero"),
+        // Bits, hex and indexes need integers, and a float only mixes with numbers.
+        ("d & 1;", "Error: '&' needs Int64, not Double"),
+        ("1 << 1.5;", "Error: '<<' needs Int64, not Double"),
+        ("~d;", "Error: '~' needs Int64, not Double"),
+        ("$\"{d:X}\";", "Error: hex needs Int64, not Double"),
+        ("\"hello\"[1.0];", "Error: an index needs Int64, not Double"),
+        ("d + true;", "Error: '+' needs Int64, not Boolean"),
+        // Floats print in strings, and work in functions like other values.
+        ("$\"{d} {s} {nan}\";", "2.5 0.1 NaN"),
+        ("d + \"!\";", "2.5!"),
+        ("Console.WriteLine(0.1 + 0.2);", "0.30000000000000004\n"),
+        ("Double Half(Double x) { return x / 2; }", ""),
+        ("Half(5);", "2.5"),
+        ("Half(n);", "3.5"),
+        ("Int64 Rounded() { return 2.5; }", ""),
+        ("Rounded();", "Error: 'Rounded' needs Int64, not Double"),
+    ]);
+    // A Double too big to read is a mistake at the number.
+    assert_eq!(before_mistake("1 + 1e400;"), Some("1 + "));
+}
+
+#[test]
+fn float_casts() {
+    check(&[
+        // A cast to an integer or a Char drops the fraction...
+        ("(Int64)2.7;", "2"),
+        ("(Int64)-2.7;", "-2"),
+        ("(Byte)255.9;", "255"),
+        ("(Char)65.7;", "A"),
+        // ...and the whole part that's left must fit.
+        ("(Byte)300.7;", "Error: Byte may only hold 0 to 255"),
+        ("(Byte)-1.5;", "Error: Byte may only hold 0 to 255"),
+        ("(Int32)1e10;", "Error: Int32 may only hold -2147483648 to 2147483647"),
+        ("(Int64)(0.0 / 0);", "Error: Int64 may only hold -9223372036854775808 to 9223372036854775807"),
+        ("(UInt64)(1.0 / 0);", "Error: UInt64 may only hold 0 to 18446744073709551615"),
+        ("(Char)200.0;", "Error: Char may only hold '\\x00' to '\\x7F'"),
+        ("(Char)353.0;", "Error: Char may only hold '\\x00' to '\\x7F'"),
+        // Into a float, any number goes, rounded if it must be, and a
+        // Double too big for a Single becomes Infinity.
+        ("(Double)7;", "7"),
+        ("(Double)'A';", "65"),
+        ("(Single)0.1;", "0.1"),
+        ("(Double)(Single)0.1;", "0.10000000149011612"),
+        ("(Single)1e40;", "Infinity"),
+        ("(Single)9007199254740993;", "9.007199E+15"),
+        ("(Double)9007199254740993;", "9007199254740992"),
+        ("Single f = (Single)2.5; Int64 i = (Int64)f; i;", "2"),
+        // Only numbers and Chars can be cast.
+        ("(Boolean)1.5;", "Error: a cast needs a number or Char, not Boolean"),
+        ("(Double)true;", "Error: a cast needs a number or Char, not Boolean"),
+        ("(Double)\"1.5\";", "Error: a cast needs a number or Char, not String"),
+    ]);
+}
