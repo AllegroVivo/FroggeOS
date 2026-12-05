@@ -256,9 +256,8 @@ fn short_circuit() {
         ("true || 1 / 0 == 0;", "True"),
         ("true && 1 / 0 == 0;", "Error: division by zero"),
         ("Int64 x = 0; x != 0 && 10 / x > 1;", "False"),
-        // Types are only checked while running (a checking pass is 6.7.3),
-        // so a skipped right side isn't checked either.
-        ("false && 5;", "False"),
+        // Types are checked before the line runs, so a skipped right side is too.
+        ("false && 5;", "Error: '&&' needs Boolean, not Int64"),
     ]);
 }
 
@@ -495,7 +494,8 @@ fn bits() {
         ("1 | 2 ^ 3 & 4;", "3"), // 1 | (2 ^ (3 & 4))
         ("0xF0 & ~0x30 | 1 << 2;", "196"),
         // C's trap: x & 1 == 0 means x & (1 == 0). Strict Booleans catch it.
-        ("Int64 x = 6; x & 1 == 0;", "Error: '&' needs Int64, not Boolean"),
+        ("Int64 x = 6;", "6"),
+        ("x & 1 == 0;", "Error: '&' needs Int64, not Boolean"),
         ("(x & 1) == 0;", "True"),
         // On Booleans, & | ^ always use both sides: no short-circuit.
         ("true & false;", "False"),
@@ -638,8 +638,8 @@ fn console() {
         ("Console.WriteLine;", "Error: expected '('"),
         ("Console.", "Error: expected a name after '.'"),
         ("Console.WriteLine(1 / 0);", "Error: division by zero"),
-        // As with a Void function of your own, it runs before the error.
-        ("Int64 n = Console.WriteLine(1);", "1\nError: 'Console.WriteLine' is void and has no value to be used"),
+        // As with a Void function of your own, it's found before anything runs.
+        ("Int64 n = Console.WriteLine(1);", "Error: 'Console.WriteLine' is void and has no value to be used"),
     ]);
 }
 
@@ -867,15 +867,15 @@ fn function_errors() {
         ("Half(1, 2);", "Error: 'Half' takes 1 argument, not 2"),
         ("Half(true);", "Error: 'n' needs Int64, not Boolean"),
         ("Half(4", "Error: expected ',' or ')'"),
-        ("Int64 Bad(Int64 n) { return n > 0; }", ""),
-        ("Bad(1);", "Error: 'Bad' needs Int64, not Boolean"),
+        // A body's mistake is found when it's declared, and the function isn't kept.
+        ("Int64 Bad(Int64 n) { return n > 0; }", "Error: 'Bad' needs Int64, not Boolean"),
+        ("Bad(1);", "Error: 'Bad' is not a function"),
         ("Int64 NoEnd(Int64 n) { n = n + 1; }", ""),
         ("NoEnd(1);", "Error: 'NoEnd' must return a value"),
         ("Void Quiet() { return; }", ""),
         ("Quiet() + 1;", "Error: 'Quiet' is void and has no value to be used"),
         ("Int64 v = Quiet();", "Error: 'Quiet' is void and has no value to be used"),
-        ("Void Loud() { return 5; }", ""),
-        ("Loud();", "Error: 'Loud' needs Void, not Int64"),
+        ("Void Loud() { return 5; }", "Error: 'Loud' needs Void, not Int64"),
         ("return 5;", "Error: return is only allowed within a function body"),
         ("Void x = 5;", "Error: cannot assign void to a variable"),
         ("if (true) { Int64 Inner() { return 1; } }", "Error: functions may only be declared at the prompt"),
@@ -1119,8 +1119,7 @@ fn integer_types() {
         ("Boolean t = 5;", "Error: 't' needs Boolean, not Int64"),
         ("var whole = 5; Boolean t = whole + b;", "Error: 't' needs Boolean, not Int64"),
         ("Int64 w = 0; w = 5; Boolean t = w + b;", "Error: 't' needs Boolean, not Int64"),
-        ("Void Show(Int64 x) { Boolean t = x + b; }", ""),
-        ("Show(5);", "Error: 't' needs Boolean, not Int64"),
+        ("Void Show(Int64 x) { Boolean t = x + b; }", "Error: 't' needs Boolean, not Int64"),
         // Arithmetic keeps its type, and the answer must fit it.
         ("Boolean t = b + 1;", "Error: 't' needs Boolean, not Byte"),
         ("b + 55;", "255"),
@@ -1154,8 +1153,7 @@ fn integer_types() {
         ("Twice(b);", "400"),
         ("Byte One() { return 1; }", ""),
         ("Boolean t = One();", "Error: 't' needs Boolean, not Byte"),
-        ("Byte Low(Int64 x) { return x % 256; }", ""),
-        ("Low(5);", "Error: 'Low' needs Byte, not Int64"),
+        ("Byte Low(Int64 x) { return x % 256; }", "Error: 'Low' needs Byte, not Int64"),
         // Bits keep the type too. A shift loses the bits shifted out, and its
         // count only uses as many low bits as the type needs: 3 for a Byte.
         ("b & 0x0F;", "8"),
@@ -1211,7 +1209,7 @@ fn casts() {
         ("(Byte x);", "Error: expected a number, variable, or '('"),
     ]);
     // A mistake in a cast points at its '('.
-    assert_eq!(before_mistake("1 + (Char)200;"), Some("1 + "));
+    assert_eq!(before_mistake("Char c = (Char)200;"), Some("Char c = "));
 }
 
 #[test]
@@ -1299,8 +1297,7 @@ fn floats() {
         ("Double Half(Double x) { return x / 2; }", ""),
         ("Half(5);", "2.5"),
         ("Half(n);", "3.5"),
-        ("Int64 Rounded() { return 2.5; }", ""),
-        ("Rounded();", "Error: 'Rounded' needs Int64, not Double"),
+        ("Int64 Rounded() { return 2.5; }", "Error: 'Rounded' needs Int64, not Double"),
     ]);
     // A Double too big to read is a mistake at the number.
     assert_eq!(before_mistake("1 + 1e400;"), Some("1 + "));
@@ -1337,4 +1334,128 @@ fn float_casts() {
         ("(Double)true;", "Error: a cast needs a number or Char, not Boolean"),
         ("(Double)\"1.5\";", "Error: a cast needs a number or Char, not String"),
     ]);
+}
+
+#[test]
+fn type_checks() {
+    check(&[
+        // A line's types are checked before any of it runs, so a mistake is
+        // found even in a branch that never runs...
+        ("if (false) { 1 + true; }", "Error: '+' needs Int64, not Boolean"),
+        ("while (false) { Boolean t = 5; }", "Error: 't' needs Boolean, not Int64"),
+        ("Int64 n = 1; if (n > 5) { n = \"big\"; }", "Error: 'n' needs Int64, not String"),
+        // ...and none of the line runs, so it writes and declares nothing.
+        ("Console.WriteLine(\"hi\"); 1 + true;", "Error: '+' needs Int64, not Boolean"),
+        ("Int64 kept = 1; kept + true;", "Error: '+' needs Int64, not Boolean"),
+        ("kept;", "Error: 'kept' is not a command or variable"),
+        ("Console.WriteLine(1); missing + 1;", "Error: 'missing' is not a command or variable"),
+        // Values are still checked as the line runs, not before.
+        ("if (false) { Byte b = 300; } 1;", "1"),
+        ("Byte b = 300;", "Error: Byte may only hold 0 to 255"),
+        // Both sides of ?: must have the same type, though a literal takes the
+        // other side's. var takes that type even when the literal is picked.
+        ("true ? 1 : \"one\";", "Error: '?:' needs Int64, not String"),
+        ("Byte small = 5; var picked = false ? small : 7; Byte other = picked; other;", "7"),
+        ("Boolean t = picked;", "Error: 't' needs Boolean, not Byte"),
+        ("var mixed = true ? 1 : 2.5; mixed;", "1"),
+        ("Boolean t = mixed;", "Error: 't' needs Boolean, not Double"),
+        // A function's body is checked when it's declared, and a function with a
+        // mistake isn't declared...
+        ("Int64 Wrong(Int64 n) { return n + \"x\"; }", "Error: 'Wrong' needs Int64, not String"),
+        ("Wrong(1);", "Error: 'Wrong' is not a function"),
+        ("Void Bad() { Int64 n = 1; n = false; }", "Error: 'n' needs Int64, not Boolean"),
+        // ...but a name in it that doesn't exist yet is checked when it runs, so
+        // two functions can call each other.
+        ("Boolean Even(Int64 n) { return n == 0 || Odd(n - 1); }", ""),
+        ("Boolean Odd(Int64 n) { return n != 0 && Even(n - 1); }", ""),
+        ("Even(10);", "True"),
+        ("Odd(7);", "True"),
+        ("Int64 Typo() { return nope + 1; }", ""),
+        ("Typo();", "Error: 'nope' is not a command or variable"),
+        // Calls are checked against what they call, built-ins too.
+        ("Int64 Twice(Int64 n) { return n * 2; }", ""),
+        ("if (false) { Twice(\"x\"); }", "Error: 'n' needs Int64, not String"),
+        ("if (false) { Twice(1, 2); }", "Error: 'Twice' takes 1 argument, not 2"),
+        ("if (false) { Timer.Sleep(\"x\"); }", "Error: 'Timer.Sleep' needs 0 - 10000 ms"),
+        ("if (false) { Speaker.Play(5); }", "Error: 'Speaker.Play' needs a String of valid notation"),
+        ("if (false) { Int64 v = Console.Clear(); }", "Error: 'Console.Clear' is void and has no value to be used"),
+    ]);
+    // A mistake is shown where it is, even in a branch that never runs or in
+    // a function's body.
+    assert_eq!(before_mistake("if (false) { Int64 a = 1; a = true; }"), Some("if (false) { Int64 a = 1; "));
+    assert_eq!(before_mistake("if (false) { 1 + true; }"), Some("if (false) { 1 "));
+    assert_eq!(before_mistake("Int64 F(Int64 n) { return n + true; }"), Some("Int64 F(Int64 n) { return n "));
+    assert_eq!(before_mistake("Int64 G(Int64 n) { return n > 0; }"), Some("Int64 G(Int64 n) { "));
+    assert_eq!(before_mistake("Int64 H() { return; }"), Some("Int64 H() { "));
+}
+
+// Each line is a mistake in its types, found before the line runs: so it's
+// found in a branch that never runs, and in a function's body when the
+// function is declared, with the message running it would give. A name that
+// doesn't exist yet is only a mistake outside a function's body.
+#[test]
+fn found_before_running() {
+    let setup = [
+        "Int64 n = 1; Int32 n32 = 2; UInt64 big = 3; Double d = 1.5; Boolean t = true; Char c = 'c'; String s = \"s\";",
+        "const Int64 k = 1;",
+        "Int64 Twice(Int64 x) { return x * 2; }",
+        "Void Nothing() { }",
+    ];
+    let mistakes = [
+        ("Int64 a = true;", "'a' needs Int64, not Boolean"),
+        ("Byte a = 2.5;", "'a' needs Byte, not Double"),
+        ("Int64 a = 1; Int64 a = true;", "'a' needs Int64, not Boolean"),
+        ("Int64 a = 1; Int64 a = 2;", "'a' is already declared"),
+        ("n = \"x\";", "'n' needs Int64, not String"),
+        ("k = 2;", "'k' is a constant"),
+        ("k = \"x\";", "'k' is a constant"),
+        ("-t;", "'-' needs Int64, not Boolean"),
+        ("~d;", "'~' needs Int64, not Double"),
+        ("!n;", "'!' needs Boolean, not Int64"),
+        ("t && n;", "'&&' needs Boolean, not Int64"),
+        ("n || t;", "'||' needs Boolean, not Int64"),
+        ("n == t;", "'==' needs Int64, not Boolean"),
+        ("s < s;", "'<' needs Int64, not String"),
+        ("c + 1;", "'+' needs Int64, not Char"),
+        ("big + n32;", "'+' needs UInt64, not Int32"),
+        ("d & 1;", "'&' needs Int64, not Double"),
+        ("1 << d;", "'<<' needs Int64, not Double"),
+        ("t ? 1 : s;", "'?:' needs Int64, not String"),
+        ("n ? 1 : 2;", "'?:' needs Boolean, not Int64"),
+        ("s[t];", "an index needs Int64, not Boolean"),
+        ("n[t];", "an index needs Int64, not Boolean"),
+        ("n[0];", "'[]' needs String, not Int64"),
+        ("n.Length;", "Int64 has no member 'Length'"),
+        ("$\"{d:X}\";", "hex needs Int64, not Double"),
+        ("(Byte)s;", "a cast needs a number or Char, not String"),
+        ("(String)t;", "a cast needs a number or Char, not String"),
+        ("if (n) { }", "if needs Boolean, not Int64"),
+        ("while (s) { }", "while needs Boolean, not String"),
+        ("for (; d;) { }", "for needs Boolean, not Double"),
+        ("do { } while (c);", "do needs Boolean, not Char"),
+        ("assert n;", "assert needs Boolean, not Int64"),
+        ("Int64 a = Twice(t);", "'x' needs Int64, not Boolean"),
+        ("Twice(t, t);", "'Twice' takes 1 argument, not 2"),
+        ("Int64 a = Nothing();", "'Nothing' is void and has no value to be used"),
+        ("Console.WriteLine(1 + t, 2);", "'+' needs Int64, not Boolean"),
+        ("Console.WriteLine(1, 2);", "'Console.WriteLine' takes 1 argument, not 2"),
+        ("Timer.Sleep(d);", "'Timer.Sleep' needs 0 - 10000 ms"),
+        ("Speaker.Beep(1, s);", "'Speaker.Beep' needs 20 - 20000 hz, 0 - 10000 ms"),
+        ("Int64 a = Timer.Sleep(1);", "'Timer.Sleep' is void and has no value to be used"),
+        ("nope + 1;", "'nope' is not a command or variable"),
+        ("nope = 1;", "'nope' isn't declared"),
+        ("Nope(1);", "'Nope' is not a function"),
+    ];
+    for (mistake, error) in mistakes {
+        let (mut vars, mut functions) = (Variables::new(), Functions::new());
+        for line in setup {
+            shell_output(line, &mut vars, &mut functions, 0);
+        }
+        let hidden = format!("if (false) {{ {} }}", mistake);
+        assert_eq!(shell_output(&hidden, &mut vars, &mut functions, 0), format!("Error: {}", error), "{}", hidden);
+        let body = format!("Void Body() {{ {} }}", mistake);
+        let later = error.contains("nope") || error.contains("Nope");
+        let wanted = if later { String::new() } else { format!("Error: {}", error) };
+        assert_eq!(shell_output(&body, &mut vars, &mut functions, 0), wanted, "{}", body);
+    }
 }

@@ -335,7 +335,7 @@ pub(super) fn run<'a>(stmts: &[(usize, Stmt<'a>)], vars: &mut Env<'a, '_>) -> Re
             Stmt::Expr(expr) => Some(eval(expr, vars)?),
             Stmt::Declare {name, ty, value, constant } => {
                 let value = eval(value, vars)?;
-                let ty = ty.unwrap_or(value.type_of());
+                let ty = ty.get().unwrap_or(value.type_of());
                 let value = value.store(ty, name)?;
                 vars.declare(name, Variable { value: value.clone(), constant: *constant })?;
                 Some(value)
@@ -455,22 +455,17 @@ fn call_builtin<'a>(
             vars.host.beep(*hz as u32, *ms as u64)
         },
         (BuiltIn::Sleep, [_]) => {
-            return Err(Error::BadArgument { name: builtin.name(), needs: "0 - 10000 ms" });
+            return Err(Error::BadArgument { name: builtin.name(), needs: builtin.needs() });
         },
         (BuiltIn::Beep, [_, _]) => {
-            return Err(Error::BadArgument { name: builtin.name(), needs: "20 - 20000 hz, 0 - 10000 ms" });
+            return Err(Error::BadArgument { name: builtin.name(), needs: builtin.needs() });
         },
         (BuiltIn::Play, [Value::String(tune)]) => play(tune, vars)?,
         (BuiltIn::Play, [_]) => {
-            return Err(Error::BadArgument { name: builtin.name(), needs: "a String of valid notation" });
+            return Err(Error::BadArgument { name: builtin.name(), needs: builtin.needs() });
         },
         _ => {
-            let wanted = match builtin {
-                BuiltIn::Write | BuiltIn::WriteLine | BuiltIn::Sleep | BuiltIn::Play => 1,
-                BuiltIn::Clear | BuiltIn::Uptime => 0,
-                BuiltIn::Beep => 2,
-            };
-            return Err(Error::ArgumentCount { name: builtin.name(), wanted, found: values.len() });
+            return Err(Error::ArgumentCount { name: builtin.name(), wanted: builtin.arguments(), found: values.len() });
         }
     }
     Ok(None)

@@ -1,6 +1,7 @@
 // Ribbit, FroggeOS's language. A line is split into tokens (token.rs),
 // read into a tree (parser.rs, tree.rs), and then run (run.rs).
 
+mod check;
 mod error;
 mod parser;
 mod run;
@@ -15,6 +16,7 @@ use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
+use check::check;
 use parser::Parser;
 use run::{Env, Flow, run};
 use token::{Token, tokenize};
@@ -82,13 +84,14 @@ pub fn evaluate<'a>(
 ) -> Result<Option<Value>, Failure<'a>> {
     let stack_start = stack_address();
     let (mut program, declared) = parse(text, vars, stack_start)?;
+    let mut kept = Vec::new();
     if !declared.is_empty() {
         let text: &'static str = Box::leak(String::from(text).into_boxed_str());
-        let (forever, declared) = parse(text, vars, stack_start)?;
-        for (name, function) in declared {
-            functions.insert(String::from(name), function);
-        }
-        program = forever;
+        (program, kept) = parse(text, vars, stack_start)?;
+    }
+    check(&program, &kept, vars, functions, stack_start)?;
+    for (name, function) in kept {
+        functions.insert(String::from(name), function);
     }
     let mut env = Env {
         globals: vars, functions, host, locals: Vec::new(), depth: 0,

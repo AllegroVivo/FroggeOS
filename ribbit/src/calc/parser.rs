@@ -5,6 +5,7 @@ use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
+use core::cell::Cell;
 use super::error::Error;
 use super::token::{Op, Token, tokenize};
 use super::tree::{Block, BuiltIn, Expr, Stmt};
@@ -396,7 +397,7 @@ impl<'a> Parser<'a> {
             },
             _ => return Err(Error::Syntax("expected '='")),
         };
-        Ok(Stmt::Declare {name, ty, value, constant })
+        Ok(Stmt::Declare {name, ty: Cell::new(ty), value, constant })
     }
 
     fn function(&mut self) -> Result<(), Error<'a>> {

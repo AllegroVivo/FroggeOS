@@ -2,6 +2,7 @@
 
 use alloc::boxed::Box;
 use alloc::vec::Vec;
+use core::cell::Cell;
 use super::token::Op;
 use super::value::{Type, Value};
 
@@ -71,12 +72,31 @@ impl BuiltIn {
             BuiltIn::Play => "Speaker.Play",
         }
     }
+
+    // Number of arguments required by the builtin.
+    pub(super) fn arguments(self) -> usize {
+        match self {
+            BuiltIn::Write | BuiltIn::WriteLine | BuiltIn::Sleep | BuiltIn::Play => 1,
+            BuiltIn::Clear | BuiltIn::Uptime => 0,
+            BuiltIn::Beep => 2,
+
+        }
+    }
+
+    // Argument descriptions.
+    pub(super) fn needs(self) -> &'static str {
+        match self {
+            BuiltIn::Sleep => "0 - 10000 ms",
+            BuiltIn::Beep => "20 - 20000 hz, 0 - 10000 ms",
+            _ => "a String of valid notation",
+        }
+    }
 }
 
 pub(super) enum Stmt<'a> {
     Expr(Expr<'a>),
     Assign(&'a str, Expr<'a>),
-    Declare { name: &'a str, ty: Option<Type>, value: Expr<'a>, constant: bool },
+    Declare { name: &'a str, ty: Cell<Option<Type>>, value: Expr<'a>, constant: bool },
     If(Expr<'a>, Block<'a>, Block<'a>), // condition, then, else
     Return(Option<Expr<'a>>),
     Break,
